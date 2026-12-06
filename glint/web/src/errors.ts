@@ -56,6 +56,7 @@ export function toGlintError(e: unknown, fallback: GlintErrorCode = 'internal', 
     );
   }
   if (/lost|destroyed/i.test(raw)) return new GlintError('device-lost', msg, e);
+  if (/spectral mode/i.test(raw)) return new GlintError('scene-unsupported', msg, e);
   if (/storage buffer|maxStorage|exceeds|out of memory/i.test(raw)) {
     return new GlintError(
       'scene-unsupported',

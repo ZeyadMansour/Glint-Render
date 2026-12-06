@@ -56,6 +56,76 @@ pub fn uv_from_dir(d: Vec3) -> (f32, f32) {
     (u.min(0.999_999), v)
 }
 
+/// Box-filter an equirectangular image down by the smallest integer factor that brings its
+/// width to at most `max_width` texels (phones cannot hold 8K maps). Returns the input unchanged
+/// when it already fits. Sizes are in texels; `rgb` is row-major linear radiance.
+pub fn downsample_rgb(
+    width: u32,
+    height: u32,
+    rgb: Vec<Vec3>,
+    max_width: u32,
+) -> (u32, u32, Vec<Vec3>) {
+    let factor = width.div_ceil(max_width.max(1)).max(1);
+    if factor == 1 {
+        return (width, height, rgb);
+    }
+    let (w, h) = ((width / factor).max(1), (height / factor).max(1));
+    let mut out = Vec::with_capacity((w * h) as usize);
+    let inv = 1.0 / (factor * factor) as f32;
+    for j in 0..h {
+        for i in 0..w {
+            let mut acc = [0.0f32; 3];
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let (x, y) = (
+                        (i * factor + dx).min(width - 1),
+                        (j * factor + dy).min(height - 1),
+                    );
+                    let c = rgb[(y * width + x) as usize];
+                    acc = [acc[0] + c[0], acc[1] + c[1], acc[2] + c[2]];
+                }
+            }
+            out.push([acc[0] * inv, acc[1] * inv, acc[2] * inv]);
+        }
+    }
+    (w, h, out)
+}
+
+/// Turn an equirectangular image around the vertical (+y) axis by `degrees` (whole texel
+/// columns) and scale its radiance by `intensity`.
+pub fn rotate_scale_rgb(
+    width: u32,
+    height: u32,
+    rgb: &[Vec3],
+    degrees: f32,
+    intensity: f32,
+) -> Vec<Vec3> {
+    let (w, h) = (width as usize, height as usize);
+    let shift = ((degrees / 360.0).rem_euclid(1.0) * w as f32).round() as usize % w.max(1);
+    let k = intensity.max(0.0);
+    let mut out = vec![[0.0f32; 3]; w * h];
+    for j in 0..h {
+        for i in 0..w {
+            let c = rgb[j * w + i];
+            out[j * w + (i + shift) % w] = [c[0] * k, c[1] * k, c[2] * k];
+        }
+    }
+    out
+}
+
+/// Whether an image carries any light that can be importance sampled (finite, non-negative
+/// luminance with a positive total). [`EnvMap::new`] panics otherwise.
+pub fn has_light(rgb: &[Vec3]) -> bool {
+    let mut total = 0.0f32;
+    for c in rgb {
+        if !(c[0].is_finite() && c[1].is_finite() && c[2].is_finite()) {
+            return false;
+        }
+        total += luminance(*c).max(0.0);
+    }
+    total > 0.0
+}
+
 impl EnvMap {
     /// Build from linear RGB texels (`width * height`). Panics if the map is black
     /// (no light to sample): callers should use a constant environment instead.
@@ -293,5 +363,26 @@ mod tests {
         assert_eq!(f[1], 2.0);
         assert_eq!(f[2] as usize, 4 + 4 * 8);
         assert_eq!(f[4 + 3], 1.0); // luminance of the first texel
+    }
+
+    #[test]
+    fn downsample_keeps_mean_radiance() {
+        let rgb: Vec<Vec3> = (0..64 * 32).map(|k| [(k % 7) as f32, 1.0, 2.0]).collect();
+        let mean = |v: &[Vec3]| v.iter().map(|c| c[0]).sum::<f32>() / v.len() as f32;
+        let before = mean(&rgb);
+        let (w, h, out) = downsample_rgb(64, 32, rgb, 16);
+        assert_eq!((w, h), (16, 8));
+        assert!((mean(&out) - before).abs() < 0.05);
+    }
+
+    #[test]
+    fn rotate_by_full_turn_is_identity_and_scale_applies() {
+        let rgb: Vec<Vec3> = (0..8 * 4).map(|k| [k as f32 + 1.0, 0.0, 0.0]).collect();
+        assert_eq!(rotate_scale_rgb(8, 4, &rgb, 360.0, 1.0), rgb);
+        // A quarter turn of an 8-texel row moves texel 0 two columns right; radiance doubles.
+        let quarter = rotate_scale_rgb(8, 4, &rgb, 90.0, 2.0);
+        assert_eq!(quarter[2], [2.0, 0.0, 0.0]);
+        assert!(!has_light(&[[0.0; 3]; 4]));
+        assert!(!has_light(&[[f32::NAN, 0.0, 0.0]]));
     }
 }

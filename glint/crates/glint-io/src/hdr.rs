@@ -14,6 +14,14 @@ pub fn read_hdr(path: impl AsRef<Path>) -> Result<EnvMap, crate::IoError> {
     Ok(EnvMap::new(w, h, rgb))
 }
 
+/// Decode Radiance `.hdr` bytes (e.g. a file picked in the browser) into width, height and
+/// row-major linear RGB.
+pub fn decode_hdr_rgb(bytes: &[u8]) -> Result<(u32, u32, Vec<[f32; 3]>), crate::IoError> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)?.to_rgb32f();
+    let (w, h) = img.dimensions();
+    Ok((w, h, img.pixels().map(|p| p.0).collect()))
+}
+
 /// Write an environment map as a Radiance `.hdr` file (linear RGB).
 pub fn write_hdr(path: impl AsRef<Path>, env: &EnvMap) -> Result<(), crate::IoError> {
     use image::codecs::hdr::HdrEncoder;
@@ -46,5 +54,29 @@ mod tests {
         }
         assert!(worst < 0.05, "worst relative error {worst}");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn decode_from_bytes_matches_file_reader() {
+        let env = EnvMap::procedural_sky(32, 16, [0.3, 0.8, 0.1], 10.0);
+        let path = std::env::temp_dir().join("glint-env-bytes-test.hdr");
+        write_hdr(&path, &env).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let (w, h, rgb) = decode_hdr_rgb(&bytes).unwrap();
+        assert_eq!((w, h), (32, 16));
+        assert_eq!(rgb, read_hdr(&path).unwrap().rgb);
+        assert!(decode_hdr_rgb(b"not an hdr").is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn web_env_maps_decode() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/public/env");
+        for name in ["studio", "sunset", "overcast"] {
+            let bytes = std::fs::read(dir.join(format!("{name}.hdr"))).unwrap();
+            let (w, h, rgb) = decode_hdr_rgb(&bytes).unwrap();
+            assert_eq!((w, h), (512, 256), "{name}");
+            assert!(glint_core::envmap::has_light(&rgb), "{name}");
+        }
     }
 }

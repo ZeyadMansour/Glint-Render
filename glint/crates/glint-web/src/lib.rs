@@ -45,6 +45,11 @@ mod web {
     /// larger tiles mean fewer submissions and less overhead on phones. The image
     /// is identical at any tile size (verified bit-exact on Cornell).
     const BROWSER_TILE_PX: u32 = 512;
+    /// Largest environment-map width kept in GPU memory, in texels (a 2048×1024 map with its
+    /// sampling tables is about 50 MB; larger files are box-filtered down).
+    const ENV_MAX_WIDTH_PX: u32 = 2048;
+    /// Width of the procedural sky image, in texels (fine enough for a 0.5° sun disc).
+    const SKY_WIDTH_PX: u32 = 1024;
 
     /// Full-quality options, or the two-bounce preview when `preview` is set,
     /// with the browser tile size.
@@ -103,6 +108,117 @@ mod web {
         }
     }
 
+    /// A decoded environment image (equirectangular, linear RGB), kept so rotation and
+    /// intensity can change without decoding the file again.
+    #[wasm_bindgen]
+    pub struct GlintEnvImage {
+        width: u32,
+        height: u32,
+        rgb: std::rc::Rc<Vec<[f32; 3]>>,
+    }
+
+    #[wasm_bindgen]
+    impl GlintEnvImage {
+        /// Width in texels after any downsampling.
+        #[wasm_bindgen(getter)]
+        pub fn width(&self) -> u32 {
+            self.width
+        }
+
+        /// Height in texels after any downsampling.
+        #[wasm_bindgen(getter)]
+        pub fn height(&self) -> u32 {
+            self.height
+        }
+    }
+
+    /// Decode a Radiance `.hdr` file into an environment image, box-filtered down so its width
+    /// is at most `max_width` texels (0: 2048).
+    #[wasm_bindgen(js_name = decodeHdr)]
+    pub fn decode_hdr(bytes: Vec<u8>, max_width: u32) -> Result<GlintEnvImage, JsError> {
+        let (w, h, rgb) = glint_io::hdr::decode_hdr_rgb(&bytes).map_err(js_err)?;
+        let max = if max_width == 0 {
+            ENV_MAX_WIDTH_PX
+        } else {
+            max_width
+        };
+        let (width, height, rgb) = glint_core::envmap::downsample_rgb(w, h, rgb, max);
+        if !glint_core::envmap::has_light(&rgb) {
+            return Err(JsError::new(
+                "the .hdr image is black or holds invalid values, so it cannot light the scene",
+            ));
+        }
+        Ok(GlintEnvImage {
+            width,
+            height,
+            rgb: std::rc::Rc::new(rgb),
+        })
+    }
+
+    /// A procedural clear sky with a sun, as an environment image. Angles in degrees: the sun's
+    /// elevation above the horizon and its azimuth around +y; `sun` is the disc's radiance.
+    #[wasm_bindgen(js_name = skyImage)]
+    pub fn sky_image(elevation_deg: f32, azimuth_deg: f32, sun: f32) -> GlintEnvImage {
+        let (el, az) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
+        let dir = [el.cos() * az.cos(), el.sin(), el.cos() * az.sin()];
+        let env = glint_core::envmap::EnvMap::procedural_sky(
+            SKY_WIDTH_PX,
+            SKY_WIDTH_PX / 2,
+            dir,
+            sun.max(0.0),
+        );
+        GlintEnvImage {
+            width: env.width,
+            height: env.height,
+            rgb: std::rc::Rc::new(env.rgb),
+        }
+    }
+
+    #[wasm_bindgen]
+    impl GlintScene {
+        /// A handle to this scene lit by `env`, turned `rotation_deg` around the vertical axis and
+        /// scaled by `intensity`. The map replaces the constant environment.
+        #[wasm_bindgen(js_name = withEnvironmentMap)]
+        pub fn with_environment_map(
+            &self,
+            env: &GlintEnvImage,
+            intensity: f32,
+            rotation_deg: f32,
+        ) -> Result<GlintScene, JsError> {
+            let rgb = glint_core::envmap::rotate_scale_rgb(
+                env.width,
+                env.height,
+                &env.rgb,
+                rotation_deg,
+                intensity,
+            );
+            if !glint_core::envmap::has_light(&rgb) {
+                return Err(JsError::new("environment intensity must be greater than 0"));
+            }
+            let mut scene = (*self.scene).clone();
+            scene.envmap = Some(glint_core::envmap::EnvMap::new(env.width, env.height, rgb));
+            Ok(GlintScene {
+                scene: std::rc::Rc::new(scene),
+            })
+        }
+
+        /// A handle to this scene without its environment map (the constant environment applies).
+        #[wasm_bindgen(js_name = withoutEnvironmentMap)]
+        pub fn without_environment_map(&self) -> GlintScene {
+            let mut scene = (*self.scene).clone();
+            scene.envmap = None;
+            GlintScene {
+                scene: std::rc::Rc::new(scene),
+            }
+        }
+
+        /// Whether the scene has an environment map.
+        #[wasm_bindgen(getter, js_name = hasEnvironmentMap)]
+        pub fn has_environment_map(&self) -> bool {
+            self.scene.envmap.is_some()
+        }
+    }
+
     /// Parse glTF JSON and its resources once; layout as in `GlintWeb.createGltf`.
     #[wasm_bindgen(js_name = loadGltf)]
     pub fn load_gltf_scene(
@@ -148,13 +264,15 @@ mod web {
 
     /// Options for `mode` (0 full, 1 preview, 2 ray-traced, 3 wavefront) and tile (0 = browser
     /// default). Flag bits: 16 GPU ray counting (megakernel), 32 manifold NEE (M6), 64 path
-    /// guiding (M6; both megakernel only).
+    /// guiding (M6; both megakernel only), 128 à-trous denoiser, 256 neural denoiser, 512 spectral
+    /// transport with dispersion (megakernel only; scenes must be grey, see `PathTracerOptions`).
     fn mode_options(mode: u32, tile: u32) -> Result<PathTracerOptions, JsError> {
         let count_rays = mode & 16 != 0;
         let mnee = mode & 32 != 0;
         let guiding = mode & 64 != 0;
         let denoise = mode & (128 | 256) != 0;
         let denoise_neural = mode & 256 != 0;
+        let spectral = mode & 512 != 0;
         let kind = mode & 15;
         let base = match kind {
             0 => PathTracerOptions::default(),
@@ -175,10 +293,16 @@ mod web {
                 "ray counting, manifold NEE and guiding need the megakernel, not mode 3",
             ));
         }
+        if spectral && (base.wavefront || guiding) {
+            return Err(JsError::new(
+                "spectral mode needs the megakernel (not mode 3) and cannot be combined with path guiding",
+            ));
+        }
         Ok(PathTracerOptions {
             count_rays,
             mnee,
             guiding,
+            spectral,
             denoise,
             denoise_neural,
             tile_size: if tile == 0 { BROWSER_TILE_PX } else { tile },

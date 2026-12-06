@@ -17,7 +17,8 @@
  * accumulation. Display settings (exposure, tone map) apply immediately without restarting.
  * Errors are {@link GlintError}s with a stable `code`.
  */
-import init, { GlintWeb, GlintScene, builtinScene, loadGltfLit } from './pkg/glint_web.js';
+import { estimateNoise, snapshot, type NoiseSnapshot } from './noise';
+import init, { GlintWeb, GlintScene, GlintEnvImage, builtinScene, decodeHdr, loadGltfLit, skyImage } from './pkg/glint_web.js';
 import { GlintCamera, type CameraState } from './camera';
 import { GlintError, WebGpuUnavailableError, checkSupport, toGlintError } from './errors';
 import { encodeExr, encodePng, type LinearImage } from './export';
@@ -77,8 +78,47 @@ export interface GlintOptions {
   preview?: boolean;
   /** Debug: intersect every triangle instead of traversing the BVH (default scene only). */
   bruteForce?: boolean;
-  /** Advanced: raw engine mode bits (overrides quality, caustics and denoise). */
+  /**
+   * Spectral transport: light is traced per wavelength, so glass disperses white light into
+   * rainbows (see the `glass-prism` built-in). Slower. Needs grey emission and metals, no emissive
+   * or metallic-roughness textures, and no environment map. Default false.
+   */
+  spectral?: boolean;
+  /** Advanced: raw engine mode bits (overrides quality, caustics, denoise and spectral). */
   mode?: number;
+}
+
+/** Where an environment map comes from: a URL, a picked file, or the bytes of a `.hdr` file. */
+export type EnvironmentSource = string | URL | Blob | ArrayBuffer | Uint8Array;
+
+/** Options for {@link Glint.setEnvironmentMap} and {@link Glint.updateEnvironmentMap}. */
+export interface EnvironmentMapOptions {
+  /** Radiance multiplier. Default 1. */
+  intensity?: number;
+  /** Turn the map around the vertical axis, in degrees. Default 0. */
+  rotation?: number;
+  /** Largest map width kept on the GPU, in texels; bigger files are filtered down. Default 2048. */
+  maxWidth?: number;
+}
+
+/** Options for {@link Glint.setSky}. */
+export interface SkyOptions {
+  /** Sun height above the horizon, degrees. Default 35. */
+  elevation?: number;
+  /** Sun direction around the vertical axis, degrees. Default 40. */
+  azimuth?: number;
+  /** Radiance of the sun disc (the sky is about 0.3). Default 10000. */
+  sun?: number;
+  /** Radiance multiplier for sky and sun. Default 1. */
+  intensity?: number;
+}
+
+/** The environment map in use. */
+interface EnvState {
+  image: GlintEnvImage;
+  intensity: number;
+  rotation: number;
+  label: string;
 }
 
 /** Options for {@link Glint.loadScene}. */
@@ -97,6 +137,12 @@ export interface RenderOptions {
   targetSamples?: number;
   /** Stop after this many milliseconds. */
   timeLimitMs?: number;
+  /**
+   * Stop once the picture looks this clean: the estimated RMS noise of the displayed image, in
+   * percent of the display range (about 1 looks clean, 3–5 is visibly grainy). Checked each time
+   * the sample count doubles, from 8 samples on. Combine with `timeLimitMs` as a safety net.
+   */
+  targetNoise?: number;
   /** Called after each frame. */
   onProgress?: (p: Progress) => void;
 }
@@ -108,13 +154,17 @@ export interface Progress {
   elapsedMs: number;
   /** Recent throughput, samples per pixel per second. */
   samplesPerSecond: number;
+  /** Latest noise estimate in percent (see `RenderOptions.targetNoise`), once one exists. */
+  noise?: number;
 }
 
 export interface RenderResult {
   samples: number;
   elapsedMs: number;
   /** Why rendering stopped. */
-  reason: 'samples' | 'time' | 'stopped';
+  reason: 'samples' | 'time' | 'noise' | 'stopped';
+  /** Latest noise estimate in percent, when one was made. */
+  noise?: number;
 }
 
 /** Render settings that restart accumulation. */
@@ -163,9 +213,12 @@ const MAX_FRAMES_IN_FLIGHT = 2;
  */
 const PACING_STALL_MS = 2000;
 
+/** Samples per pixel before the first noise snapshot (fewer give unstable estimates). */
+const NOISE_MIN_SAMPLES = 8;
+
 /** How long device-loss recovery waits for a new GPU device before reporting an error. */
 const RECOVER_TIMEOUT_MS = 300000; // generous: a software GPU can take minutes to build the pipelines
-const MODE_BITS = { quality: { full: 0, preview: 1, fast: 2 }, caustics: { off: 0, mnee: 32, guiding: 64, both: 96 }, denoise: { off: 0, fast: 128, neural: 256 } };
+const MODE_BITS = { quality: { full: 0, preview: 1, fast: 2 }, caustics: { off: 0, mnee: 32, guiding: 64, both: 96 }, denoise: { off: 0, fast: 128, neural: 256 }, spectral: 512 };
 
 let wasmReady: Promise<unknown> | null = null;
 
@@ -189,7 +242,10 @@ export class Glint {
   private startedAt = performance.now();
   private rate = { t: performance.now(), n: 0, sps: 0 };
   private pacing = { inFlight: 0, since: performance.now() };
+  private envMap: EnvState | null = null;
   private job: { opts: RenderOptions; resolve: (r: RenderResult) => void; t0: number } | null = null;
+  /** Noise tracking: last snapshot, latest estimate, and whether a check is running. */
+  private noise: { snap: NoiseSnapshot | null; value: number | undefined; busy: boolean; gen: number } = { snap: null, value: undefined, busy: false, gen: 0 };
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -243,12 +299,25 @@ export class Glint {
   private static modeBits(opts: GlintOptions): number {
     if (opts.mode !== undefined) return opts.mode;
     const q = opts.preview ? 'preview' : opts.quality ?? 'full';
-    return MODE_BITS.quality[q] | MODE_BITS.caustics[opts.caustics ?? 'off'] | MODE_BITS.denoise[opts.denoise ?? 'off'];
+    return (
+      MODE_BITS.quality[q] |
+      MODE_BITS.caustics[opts.caustics ?? 'off'] |
+      MODE_BITS.denoise[opts.denoise ?? 'off'] |
+      (opts.spectral ? MODE_BITS.spectral : 0)
+    );
   }
 
-  private static async makeEngine(canvas: HTMLCanvasElement, source: Source, opts: GlintOptions): Promise<GlintWeb> {
+  private static async makeEngine(canvas: HTMLCanvasElement, source: Source, opts: GlintOptions, env: EnvState | null = null): Promise<GlintWeb> {
     const mode = Glint.modeBits(opts);
     try {
+      if (env) {
+        const base = source.kind === 'scene' ? source.handle : Glint.builtinHandle('cornell');
+        try {
+          return await GlintWeb.createScene(canvas, mode, 0, base.withEnvironmentMap(env.image, env.intensity, env.rotation));
+        } finally {
+          if (base !== (source as { handle?: GlintScene }).handle) base.free();
+        }
+      }
       if (source.kind === 'scene') return await GlintWeb.createScene(canvas, mode, 0, source.handle.cloneHandle());
       if (mode === 0 || mode === 1 || opts.bruteForce) {
         return await GlintWeb.create(canvas, opts.seed ?? DEFAULT_SEED, opts.bruteForce ?? false, mode === 1);
@@ -299,6 +368,88 @@ export class Glint {
     this.emit('sceneloaded', { source: label });
   }
 
+  // ---- environment maps --------------------------------------------------------------------
+
+  /**
+   * Light the scene with an HDR environment map (an equirectangular Radiance `.hdr`: a URL, a
+   * picked file, or its bytes). The map is importance sampled, so a small bright sun lights the
+   * scene cleanly, and it replaces the constant environment until {@link clearEnvironmentMap}.
+   * Rebuilds the renderer (camera and settings are kept); accumulation restarts.
+   */
+  async setEnvironmentMap(src: EnvironmentSource, opts: EnvironmentMapOptions = {}): Promise<void> {
+    this.assertLive();
+    const bytes = await readEnvironmentBytes(src);
+    let image: GlintEnvImage;
+    try {
+      image = decodeHdr(bytes, opts.maxWidth ?? 0);
+    } catch (e) {
+      throw toGlintError(e, 'scene-load', 'The environment map could not be read (it must be a Radiance .hdr file)');
+    }
+    const label = typeof src === 'string' ? src : src instanceof URL ? src.href : src instanceof File ? src.name : 'environment.hdr';
+    await this.applyEnvironment({ image, intensity: opts.intensity ?? 1, rotation: opts.rotation ?? 0, label });
+  }
+
+  /**
+   * Light the scene with a procedural clear sky and sun (no file needed). Rebuilds the renderer;
+   * accumulation restarts.
+   */
+  async setSky(opts: SkyOptions = {}): Promise<void> {
+    this.assertLive();
+    const image = skyImage(opts.elevation ?? 35, opts.azimuth ?? 40, opts.sun ?? 10000);
+    await this.applyEnvironment({ image, intensity: opts.intensity ?? 1, rotation: 0, label: 'sky' });
+  }
+
+  /** Change the intensity or rotation of the environment map in use (no file is read again). */
+  async updateEnvironmentMap(opts: Pick<EnvironmentMapOptions, 'intensity' | 'rotation'>): Promise<void> {
+    this.assertLive();
+    const cur = this.envMap;
+    if (!cur) throw new GlintError('invalid-argument', 'No environment map is set; call setEnvironmentMap() or setSky() first.');
+    const next = { ...cur, intensity: opts.intensity ?? cur.intensity, rotation: opts.rotation ?? cur.rotation };
+    if (!(next.intensity > 0) || !Number.isFinite(next.rotation)) {
+      throw new GlintError('invalid-argument', 'Environment intensity must be greater than 0 and rotation a finite number of degrees.');
+    }
+    this.envMap = next;
+    try {
+      await this.replaceSource(this.source, true);
+    } catch (e) {
+      this.envMap = cur;
+      throw e;
+    }
+  }
+
+  /** Remove the environment map; the constant environment lights the scene again. */
+  async clearEnvironmentMap(): Promise<void> {
+    this.assertLive();
+    const cur = this.envMap;
+    if (!cur) return;
+    this.envMap = null;
+    await this.replaceSource(this.source, true);
+    cur.image.free();
+  }
+
+  /** The environment map in use, if any. */
+  get environmentMap(): { label: string; intensity: number; rotation: number; width: number; height: number } | null {
+    const e = this.envMap;
+    return e ? { label: e.label, intensity: e.intensity, rotation: e.rotation, width: e.image.width, height: e.image.height } : null;
+  }
+
+  private async applyEnvironment(next: EnvState): Promise<void> {
+    if (!(next.intensity > 0) || !Number.isFinite(next.rotation)) {
+      next.image.free();
+      throw new GlintError('invalid-argument', 'Environment intensity must be greater than 0 and rotation a finite number of degrees.');
+    }
+    const prev = this.envMap;
+    this.envMap = next;
+    try {
+      await this.replaceSource(this.source, true);
+    } catch (e) {
+      this.envMap = prev;
+      next.image.free();
+      throw e;
+    }
+    prev?.image.free();
+  }
+
   /** Switch to a built-in scene (see {@link BUILTIN_SCENES}). */
   async loadBuiltin(name: BuiltinScene | string): Promise<void> {
     this.assertLive();
@@ -311,7 +462,7 @@ export class Glint {
     const cam = keepCamera ? this.getCamera() : null;
     const wasRunning = this.raf !== 0;
     this.stop();
-    const engine = await Glint.makeEngine(this.canvas, source, this.opts);
+    const engine = await Glint.makeEngine(this.canvas, source, this.opts, this.envMap);
     if (this.source.kind === 'scene' && this.source.handle !== (source as { handle?: GlintScene }).handle) this.source.handle.free();
     this.engine.free();
     this.engine = engine;
@@ -481,7 +632,7 @@ export class Glint {
         this.rate.sps = ((samples - this.rate.n) * 1000) / (now - this.rate.t);
         this.rate = { t: now, n: samples, sps: Math.max(0, this.rate.sps) };
       }
-      const p: Progress = { samples, elapsedMs: now - this.startedAt, samplesPerSecond: this.rate.sps };
+      const p: Progress = { samples, elapsedMs: now - this.startedAt, samplesPerSecond: this.rate.sps, noise: this.noise.value };
       this.emit('progress', p);
       this.job?.opts.onProgress?.(p);
       this.checkStop();
@@ -494,6 +645,44 @@ export class Glint {
     if (!j) return;
     if (j.opts.targetSamples !== undefined && this.engine.samples >= j.opts.targetSamples) this.finishJob('samples');
     else if (j.opts.timeLimitMs !== undefined && performance.now() - j.t0 >= j.opts.timeLimitMs) this.finishJob('time');
+    else if (j.opts.targetNoise !== undefined) this.checkNoise(j.opts.targetNoise);
+  }
+
+  /**
+   * Snapshot the image each time the sample count doubles (from {@link NOISE_MIN_SAMPLES}), compare
+   * with the previous snapshot, and finish the job once the estimate reaches `target`.
+   */
+  private checkNoise(target: number): void {
+    const n = this.engine.samples;
+    const prev = this.noise.snap;
+    if (this.noise.busy || n < NOISE_MIN_SAMPLES || (prev && n < prev.samples * 2)) return;
+    this.noise.busy = true;
+    const gen = this.noise.gen;
+    const { width, height } = this.size;
+    this.exclusive(async (e) => ({ data: await e.readImage(), samples: e.samples }))
+      .then(({ data, samples }) => {
+        if (gen !== this.noise.gen) return; // accumulation restarted during the readback
+        const snap = snapshot({ width, height, data }, samples);
+        const t = { exposure: 2 ** this.display.exposure, toneMap: this.display.toneMap };
+        const v = prev ? estimateNoise(prev, snap, t) : null;
+        this.noise.snap = snap;
+        if (v !== null) this.noise.value = v;
+        if (v !== null && v <= target && this.job?.opts.targetNoise === target) this.finishJob('noise');
+      })
+      .catch(() => {
+        // A failed readback (e.g. device loss mid-check) only skips this check.
+      })
+      .finally(() => {
+        this.noise.busy = false;
+      });
+  }
+
+  /**
+   * Latest noise estimate of the displayed image in percent (see `RenderOptions.targetNoise`), or
+   * `undefined` until two snapshots exist. Updated while a `targetNoise` render runs.
+   */
+  get noiseEstimate(): number | undefined {
+    return this.noise.value;
   }
 
   private finishJob(reason: RenderResult['reason']): void {
@@ -501,7 +690,7 @@ export class Glint {
     if (!j) return;
     this.job = null;
     this.stopLoop();
-    const r: RenderResult = { samples: this.engine.samples, elapsedMs: performance.now() - this.startedAt, reason };
+    const r: RenderResult = { samples: this.engine.samples, elapsedMs: performance.now() - this.startedAt, reason, noise: this.noise.value };
     j.resolve(r);
     this.emit('complete', r);
   }
@@ -524,6 +713,7 @@ export class Glint {
   }
 
   private restarted(): void {
+    this.noise = { snap: null, value: undefined, busy: this.noise.busy, gen: this.noise.gen + 1 };
     this.startedAt = performance.now();
     this.rate = { t: this.startedAt, n: 0, sps: this.rate.sps };
   }
@@ -624,7 +814,7 @@ export class Glint {
         timer = window.setTimeout(() => reject(new Error(`no new GPU device after ${RECOVER_TIMEOUT_MS / 1000} s`)), RECOVER_TIMEOUT_MS);
       });
       try {
-        this.engine = await Promise.race([Glint.makeEngine(this.canvas, this.source, this.opts), timeout]);
+        this.engine = await Promise.race([Glint.makeEngine(this.canvas, this.source, this.opts, this.envMap), timeout]);
       } finally {
         clearTimeout(timer);
       }
@@ -656,9 +846,24 @@ export class Glint {
     if (this.disposed) return;
     this.stop();
     this.disposed = true;
+    this.envMap?.image.free();
+    this.envMap = null;
     this.camera.dispose();
     this.engine.free();
     if (this.source.kind === 'scene') this.source.handle.free();
     this.listeners = {};
+  }
+}
+
+async function readEnvironmentBytes(src: EnvironmentSource): Promise<Uint8Array> {
+  try {
+    if (src instanceof Uint8Array) return src;
+    if (src instanceof ArrayBuffer) return new Uint8Array(src);
+    if (src instanceof Blob) return new Uint8Array(await src.arrayBuffer());
+    const res = await fetch(src);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${String(src)}`);
+    return new Uint8Array(await res.arrayBuffer());
+  } catch (e) {
+    throw toGlintError(e, 'scene-load', 'The environment map could not be fetched');
   }
 }

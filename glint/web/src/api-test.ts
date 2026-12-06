@@ -98,6 +98,47 @@ async function run(): Promise<Check[]> {
   check('resize changes the size', glint.size.width === 96 && glint.size.height === 64);
   check('resize keeps the camera', after.eye.every((v, i) => Math.abs(v - before.eye[i]) < 1e-5));
 
+  // HDR environment maps
+  await glint.render({ targetSamples: 4 });
+  const flat = await glint.readImage();
+  const camBefore = glint.camera.get();
+  await glint.setEnvironmentMap('/env/studio.hdr');
+  const em = glint.environmentMap;
+  check('setEnvironmentMap loads the .hdr', em !== null && em.width === 512 && em.height === 256 && em.label.endsWith('studio.hdr'), JSON.stringify(em));
+  check('environment map keeps the camera', glint.camera.get().eye.every((v, i) => Math.abs(v - camBefore.eye[i]) < 1e-5));
+  await glint.render({ targetSamples: 4 });
+  const lit = await glint.readImage();
+  check('environment map lights the scene', mean(lit.data) > 0.02 && lit.data.some((v, i) => Math.abs(v - flat.data[i]) > 1e-3), `mean ${mean(lit.data).toFixed(3)}`);
+  await glint.updateEnvironmentMap({ rotation: 120 });
+  await glint.render({ targetSamples: 4 });
+  const rot = await glint.readImage();
+  check('rotation changes the lighting', rot.data.some((v, i) => Math.abs(v - lit.data[i]) > 1e-3) && glint.environmentMap?.rotation === 120);
+  await glint.setSky({ elevation: 30 });
+  await glint.render({ targetSamples: 4 });
+  const sky = await glint.readImage();
+  check('procedural sky lights the scene', glint.environmentMap?.label === 'sky' && mean(sky.data) > 0.02, `mean ${mean(sky.data).toFixed(3)}`);
+  check('bad .hdr bytes -> scene-load', (await code(() => glint.setEnvironmentMap(new Uint8Array([1, 2, 3])))) === 'scene-load');
+  check('environment intensity 0 -> invalid-argument', (await code(() => glint.updateEnvironmentMap({ intensity: 0 }))) === 'invalid-argument');
+  check('failed environment change keeps the previous map', glint.environmentMap?.label === 'sky');
+  await glint.clearEnvironmentMap();
+  check('clearEnvironmentMap removes the map', glint.environmentMap === null);
+
+  // Noise-target stop condition
+  const loose = await glint.render({ targetNoise: 50, timeLimitMs: 120000 });
+  check('targetNoise stops when the estimate is reached', loose.reason === 'noise' && loose.noise !== undefined && loose.noise <= 50, JSON.stringify(loose));
+  glint.reset();
+  const strict = await glint.render({ targetNoise: 0.0001, targetSamples: 64 });
+  check('unreachable targetNoise falls back to the other stop', strict.reason === 'samples' && strict.noise !== undefined && strict.noise > 0, JSON.stringify(strict));
+  check('noise estimate is exposed', glint.noiseEstimate === strict.noise);
+
+  // Spectral transport
+  const sp = await Glint.create(document.createElement('canvas'), { builtin: 'glass-prism', spectral: true, autoStart: false });
+  await sp.render({ targetSamples: 2 });
+  const spi = await sp.readImage();
+  check('spectral mode renders', mean(spi.data) > 0, `mean ${mean(spi.data).toFixed(4)}`);
+  check('spectral + environment map -> scene-unsupported', (await code(() => sp.setSky())) === 'scene-unsupported');
+  sp.dispose();
+
   // Built-in with MNEE and the denoiser
   const g2 = await Glint.create(document.createElement('canvas'), { builtin: 'glass-water-caustic', caustics: 'mnee', denoise: 'fast', autoStart: false });
   await g2.render({ targetSamples: 2 });
