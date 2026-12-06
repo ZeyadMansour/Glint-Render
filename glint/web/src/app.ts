@@ -16,6 +16,8 @@ interface Settings {
   intensity: number;
   rotation: number;
   elevation: number;
+  azimuth: number;
+  focal: number;
   stop: 'noise' | 'samples';
   noise: number;
   samples: number;
@@ -28,7 +30,7 @@ interface Settings {
 }
 
 const DEFAULTS: Settings = {
-  env: 'studio', intensity: 1, rotation: 0, elevation: 35, stop: 'noise', noise: 2, samples: 256,
+  env: 'studio', intensity: 1, rotation: 0, elevation: 35, azimuth: 40, focal: 35, stop: 'noise', noise: 2, samples: 256,
   timeLimit: 300000, quality: 'full', caustics: false, spectral: false, denoise: 'off', exposure: 0,
 };
 
@@ -103,7 +105,7 @@ function syncButtons() {
 // ---- lighting ------------------------------------------------------------------------------
 
 function envKey(): string {
-  return s.env === 'sky' ? `sky|${s.elevation}|${s.intensity}` : s.env;
+  return s.env === 'sky' ? `sky|${s.elevation}|${s.azimuth}|${s.intensity}` : s.env;
 }
 
 async function applyEnv(force = false) {
@@ -113,7 +115,7 @@ async function applyEnv(force = false) {
   if (s.env === 'none') {
     await glint.clearEnvironmentMap();
   } else if (s.env === 'sky') {
-    await glint.setSky({ elevation: s.elevation, intensity: s.intensity });
+    await glint.setSky({ elevation: s.elevation, azimuth: s.azimuth, intensity: s.intensity });
   } else {
     await glint.setEnvironmentMap(`${BASE}env/${s.env}.hdr`, { intensity: s.intensity, rotation: s.rotation });
   }
@@ -156,6 +158,127 @@ async function loadFiles(files: File[]) {
   } catch (e) {
     fail(e);
   }
+}
+
+// ---- lens and takes -------------------------------------------------------------------------
+
+const LENSES = [24, 35, 50, 85, 100];
+/** Field of view (degrees, full height) of a lens on a 36 mm wide full-frame sensor. */
+function fovFor(mm: number): number {
+  return (2 * Math.atan(18 / mm) * 180) / Math.PI;
+}
+function setLens(mm: number) {
+  s.focal = mm;
+  saveSettings(s);
+  glint?.camera.set({ fov: fovFor(mm) });
+  document.querySelectorAll<HTMLElement>('[data-lens]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.lens) === mm)));
+  $('fovOut').textContent = `${mm} mm full-frame, ${fovFor(mm).toFixed(0)}° field of view`;
+}
+
+interface Take {
+  id: number;
+  url: string;
+  sceneId: string;
+  env: Settings['env'];
+  intensity: number;
+  rotation: number;
+  elevation: number;
+  azimuth: number;
+  focal: number;
+  camera: { eye: number[]; target: number[]; up: number[]; fov: number };
+}
+const takes: Take[] = [];
+let takeCount = 0;
+let activeTake: Take | null = null;
+
+async function addTake() {
+  if (!glint) return;
+  if (rendering) return say('Wait for the render to finish, then take the frame.', true);
+  if (!glint.samples) return say('Render the frame first, then take it.', true);
+  try {
+    say('Saving take…');
+    const blob = await glint.export('png');
+    takeCount += 1;
+    const take: Take = {
+      id: takeCount, url: URL.createObjectURL(blob), sceneId: sceneId,
+      env: s.env, intensity: s.intensity, rotation: s.rotation, elevation: s.elevation, azimuth: s.azimuth, focal: s.focal,
+      camera: glint.camera.get(),
+    };
+    takes.push(take);
+    renderTakes();
+    say(`Take ${take.id} saved. Click it to come back to this framing.`);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+function renderTakes() {
+  const strip = $('takes');
+  strip.replaceChildren();
+  for (const t of takes) {
+    const b = document.createElement('button');
+    b.className = 'take';
+    b.type = 'button';
+    b.setAttribute('role', 'listitem');
+    b.setAttribute('aria-label', `Take ${t.id}`);
+    b.setAttribute('aria-pressed', String(activeTake === t));
+    const img = document.createElement('img');
+    img.src = t.url;
+    img.alt = '';
+    const n = document.createElement('span');
+    n.textContent = String(t.id);
+    b.append(img, n);
+    b.onclick = () => void (activeTake === t ? clearWipe() : restoreTake(t));
+    strip.append(b);
+  }
+}
+
+async function restoreTake(t: Take) {
+  if (!glint) return;
+  if (rendering) stopRender();
+  Object.assign(s, { env: t.env, intensity: t.intensity, rotation: t.rotation, elevation: t.elevation, azimuth: t.azimuth, focal: t.focal });
+  saveSettings(s);
+  syncLightControls();
+  try {
+    if (t.sceneId && t.sceneId !== sceneId) await pickScene(t.sceneId);
+    await applyEnv();
+    glint.camera.set(t.camera as Parameters<typeof glint.camera.set>[0]);
+    setLens(t.focal);
+    activeTake = t;
+    renderTakes();
+    showWipe(t);
+    say(`Back at take ${t.id}. Press Render to refine it.`);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+function clearWipe() {
+  activeTake = null;
+  $('wipe').hidden = true;
+  $('wipeRow').hidden = true;
+  renderTakes();
+}
+
+function showWipe(t: Take) {
+  const img = $<HTMLImageElement>('wipe');
+  img.src = t.url;
+  img.hidden = false;
+  $('wipeRow').hidden = false;
+  placeWipe();
+}
+
+// The take covers the live frame exactly; the slider reveals how much of it is shown.
+function placeWipe() {
+  const img = $<HTMLImageElement>('wipe');
+  if (img.hidden) return;
+  const r = canvas.getBoundingClientRect();
+  Object.assign(img.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  updateWipe();
+}
+function updateWipe() {
+  const amt = Number($<HTMLInputElement>('wipeAmt').value);
+  $('wipe').style.clipPath = `inset(0 ${100 - amt}% 0 0)`;
 }
 
 // ---- render --------------------------------------------------------------------------------
@@ -208,6 +331,66 @@ async function reapplyTransport() {
   if (key === appliedTransport) return;
   await glint.reconfigure(opts);
   appliedTransport = key;
+}
+
+// The sun dome: centre is overhead, the rim is the horizon. Drag the sun to set its height and direction.
+function drawDome() {
+  const c = $<HTMLCanvasElement>('dome');
+  const g = c.getContext('2d');
+  if (!g) return;
+  const R = c.width / 2 - 6, cx = c.width / 2, cy = c.height / 2;
+  g.clearRect(0, 0, c.width, c.height);
+  g.fillStyle = '#0E0F13';
+  g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = '#343b4a'; g.lineWidth = 1;
+  g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.arc(cx, cy, R / 2, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
+  const r = (R * (90 - s.elevation)) / 85;
+  const az = (s.azimuth * Math.PI) / 180;
+  const x = cx + r * Math.sin(az), y = cy - r * Math.cos(az);
+  g.fillStyle = 'rgba(220, 132, 60, .28)';
+  g.beginPath(); g.arc(x, y, 14, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#DC843C';
+  g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.fill();
+  $('elevOut').textContent = `${s.elevation}°`;
+  $('azOut').textContent = `${s.azimuth}°`;
+}
+
+function bindDome() {
+  const c = $<HTMLCanvasElement>('dome');
+  let last = 0;
+  const moveSun = (e: PointerEvent, commit: boolean) => {
+    const rect = c.getBoundingClientRect();
+    const R = rect.width / 2 - 6 * (rect.width / c.width);
+    const dx = e.clientX - (rect.left + rect.width / 2);
+    const dy = e.clientY - (rect.top + rect.height / 2);
+    const dist = Math.min(R, Math.hypot(dx, dy));
+    // Edge of the dome is the horizon (5°), centre is overhead (80°).
+    s.elevation = Math.round(Math.max(5, Math.min(80, 90 - (dist / R) * 85)));
+    s.azimuth = Math.round(((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360);
+    saveSettings(s);
+    drawDome();
+    const now = performance.now();
+    if (commit || now - last > 150) {
+      last = now;
+      if (s.env === 'sky') void applyEnv().catch(fail);
+    }
+  };
+  c.onpointerdown = (e) => { c.setPointerCapture(e.pointerId); moveSun(e, false); };
+  c.onpointermove = (e) => { if (c.hasPointerCapture(e.pointerId)) moveSun(e, false); };
+  c.onpointerup = (e) => { moveSun(e, true); };
+  drawDome();
+}
+
+function syncLightControls() {
+  $<HTMLInputElement>('intensity').value = String(s.intensity);
+  $('intensityOut').textContent = s.intensity.toFixed(2);
+  $<HTMLInputElement>('rotation').value = String(s.rotation);
+  $('rotationOut').textContent = `${s.rotation}°`;
+  drawDome();
+  document.querySelectorAll<HTMLElement>('[data-env]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.env === s.env)));
+  $('skyRow').hidden = s.env !== 'sky';
 }
 
 // ---- wiring --------------------------------------------------------------------------------
@@ -271,7 +454,18 @@ function bindControls() {
   };
   bindRange('intensity', 'intensityOut', (v) => v.toFixed(2), 'intensity', false, () => updateLight({ intensity: s.intensity }));
   bindRange('rotation', 'rotationOut', (v) => `${v}°`, 'rotation', false, () => updateLight({ rotation: s.rotation }));
-  bindRange('elevation', 'elevOut', (v) => `${v}°`, 'elevation', false, () => void applyEnv().catch(fail));
+  bindDome();
+  const lenses = $('lenses');
+  for (const mm of LENSES) {
+    const b = document.createElement('button');
+    b.textContent = `${mm} mm`;
+    b.dataset.lens = String(mm);
+    b.onclick = () => setLens(mm);
+    lenses.append(b);
+  }
+  $('addTake').onclick = () => void addTake();
+  $<HTMLInputElement>('wipeAmt').oninput = updateWipe;
+  window.addEventListener('resize', placeWipe);
   bindRange('noise', 'noiseOut', (v) => `${v}%`, 'noise', false, () => undefined);
   bindRange('samples', 'samplesOut', (v) => String(v), 'samples', false, () => undefined);
   bindRange('exposure', 'expOut', (v) => v.toFixed(1), 'exposure', true, () => glint?.setDisplay({ exposure: s.exposure }));
@@ -400,6 +594,12 @@ function commands(): Command[] {
     { group: 'Export', label: 'Export PNG', keys: 'export download save png image', run: click('#png') },
     { group: 'Export', label: 'Export 16-bit PNG', keys: 'export download save png 16 bit', run: click('#png16') },
     { group: 'Export', label: 'Export EXR (full light)', keys: 'export download save exr hdr', run: click('#exr') },
+    { group: 'Camera', label: 'Take this framing', keys: 'take save snapshot keep frame', run: () => void addTake() },
+    { group: 'Camera', label: 'Lens: 24 mm wide', keys: 'lens focal 24 wide', run: () => setLens(24) },
+    { group: 'Camera', label: 'Lens: 35 mm', keys: 'lens focal 35', run: () => setLens(35) },
+    { group: 'Camera', label: 'Lens: 50 mm', keys: 'lens focal 50 normal', run: () => setLens(50) },
+    { group: 'Camera', label: 'Lens: 85 mm portrait', keys: 'lens focal 85 portrait', run: () => setLens(85) },
+    { group: 'Camera', label: 'Lens: 100 mm macro', keys: 'lens focal 100 macro', run: () => setLens(100) },
     { group: 'App', label: 'Load your own model…', keys: 'model glb gltf open file upload', run: click('#pickModel') },
     { group: 'App', label: 'Install the app', keys: 'install home screen pwa', run: () => { if (!$('install').hidden) $('install').click(); else say('Install: use your browser menu (iPhone: Share, then Add to Home Screen).'); } },
   ];
@@ -563,8 +763,10 @@ async function main() {
   appliedTransport = JSON.stringify(transportOptions());
   bindControls();
   setupPalette();
+  setLens(s.focal);
   await applyEnv();
   await pickScene('blocks');
+  setLens(s.focal);
 }
 
 main().catch(fail);

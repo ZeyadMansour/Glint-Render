@@ -84,6 +84,51 @@ try {
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: plain'), null, { timeout: 900000 });
   check(await page.evaluate(() => document.getElementById('skyRow').hidden), 'plain grey light hides the sun control');
 
+  // Lens: 50 mm is a 39.6 degree field of view on a 36 mm sensor.
+  await page.evaluate(() => document.querySelector('[data-lens="50"]').click());
+  const fov = await page.evaluate(() => window.glint.camera.get().fov);
+  check(Math.abs(fov - 39.6) < 0.2, `50 mm lens sets a 39.6 degree field of view (${fov.toFixed(1)})`);
+
+  // Sun dome: dragging to the rim moves the sun towards the horizon.
+  await page.evaluate(() => document.querySelector('[data-env="sky"]').click());
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: sky'), null, { timeout: 900000 });
+  const dome = await page.locator('#dome').boundingBox();
+  const cx = dome.x + dome.width / 2, cy = dome.y + dome.height / 2;
+  const before = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).elevation);
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + dome.width * 0.45, cy, { steps: 4 });
+  await page.mouse.up();
+  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).elevation);
+  check(after < before && after <= 15, `dragging the sun to the rim lowers it toward the horizon (${before}° to ${after}°)`);
+
+  // Takes: save the framing, come back to it through the filmstrip, and see the wipe.
+  await page.evaluate(() => document.querySelector('[data-env="studio"]').click());
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: studio'), null, { timeout: 900000 });
+  // Changing the light or lens restarts the render, so render a loose frame before taking it.
+  await page.evaluate(() => {
+    const n = document.getElementById('noise');
+    n.value = '8';
+    n.dispatchEvent(new Event('input'));
+    document.getElementById('start').click();
+  });
+  await page.waitForFunction(() => /Clean|Done|Time limit/.test(document.getElementById('status').textContent), null, { timeout: 900000 });
+  await page.evaluate(() => document.getElementById('addTake').click());
+  await page.waitForFunction(() => document.querySelectorAll('#takes .take').length === 1, null, { timeout: 900000 }).catch(async (e) => {
+    console.log('  take status:', await page.evaluate(() => document.getElementById('status').textContent));
+    throw e;
+  });
+  check(true, 'a take is saved to the filmstrip');
+  await page.evaluate(() => document.querySelector('[data-env="none"]').click());
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: plain'), null, { timeout: 900000 });
+  await page.evaluate(() => document.querySelector('#takes .take').click());
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Back at take'), null, { timeout: 900000 }).catch(async (e) => {
+    console.log('  restore status:', await page.evaluate(() => document.getElementById('status').textContent));
+    throw e;
+  });
+  check(await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).env === 'studio'), 'clicking a take restores its light');
+  check(await page.evaluate(() => !document.getElementById('wipe').hidden && !document.getElementById('wipeRow').hidden), 'the take shows against the live frame with a wipe');
+
   // Exports download files.
   for (const [id, name] of [['png', 'glint-render.png'], ['exr', 'glint-render.exr']]) {
     const [download] = await Promise.all([

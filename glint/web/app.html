@@ -102,6 +102,27 @@
       #banner { position: fixed; z-index: 6; left: 50%; transform: translateX(-50%); top: calc(64px + var(--safe-t)); width: min(520px, calc(100vw - 32px)); background: #2a1517; border: 1px solid #5a2328; border-radius: 12px; padding: 12px 14px; color: #ffd5d5; }
       #ios { position: fixed; z-index: 6; left: 50%; transform: translateX(-50%); top: calc(60px + var(--safe-t)); width: min(520px, calc(100vw - 32px)); background: var(--panel-solid); border: 1px solid var(--line-hi); border-radius: 12px; padding: 10px 12px; color: var(--muted); font-size: 13px; }
 
+      /* Sun dome */
+      .dome-wrap { display: grid; gap: 6px; justify-items: center; }
+      #dome { width: 100%; max-width: 240px; aspect-ratio: 1; border-radius: 50%; touch-action: none; cursor: grab; }
+      #dome:active { cursor: grabbing; }
+
+      /* Lens chips */
+      #lenses button { font-size: 13px; }
+
+      /* Takes: a filmstrip of saved framings, above the dock */
+      .takes { position: fixed; z-index: 5; left: 50%; transform: translateX(-50%); bottom: calc(138px + var(--safe-b)); width: min(560px, calc(100vw - 24px - var(--safe-l) - var(--safe-r)));
+        display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .takes > button { flex: none; min-height: 56px; }
+      .strip { display: flex; gap: 8px; overflow-x: auto; min-width: 0; padding: 2px; scroll-snap-type: x proximity; }
+      .strip:empty::before { content: "Takes appear here: frame a shot, press + Take."; font: 500 12px/1.2 var(--sans); color: var(--faint); align-self: center; white-space: nowrap; }
+      .take { flex: none; width: 76px; height: 56px; padding: 0; border-radius: 8px; overflow: hidden; position: relative; scroll-snap-align: start; }
+      .take img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .take span { position: absolute; left: 4px; bottom: 4px; font: 500 10px/1 var(--mono); padding: 3px 4px; border-radius: 4px; background: rgba(11,13,17,.8); color: var(--cream); }
+      .wipe-ctl { flex: none; display: flex; align-items: center; gap: 6px; font: 500 11px/1 var(--mono); color: var(--muted); min-height: 0; }
+      .wipe-ctl input { width: 110px; height: 24px; }
+      #wipe { position: fixed; z-index: 1; pointer-events: none; object-fit: contain; border-radius: 4px; }
+
       /* Command palette */
       #cmdk { position: fixed; z-index: 20; inset: 0; display: grid; align-items: start; justify-items: center; padding: calc(12vh + var(--safe-t)) 16px 16px; background: rgba(5, 6, 8, .6); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
       .cmd-box { width: min(560px, 100%); background: var(--panel-solid); border: 1px solid var(--line-hi); border-radius: 14px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
@@ -115,7 +136,7 @@
       /* Narrow screens: panels become bottom sheets opened from the dock */
       @media (max-width: 1000px) {
         .stage { padding: calc(60px + var(--safe-t)) calc(8px + var(--safe-r)) calc(132px + var(--safe-b)) calc(8px + var(--safe-l)); }
-        .panel { display: none; left: 8px; right: 8px; top: auto; width: auto; bottom: calc(138px + var(--safe-b)); max-height: 44vh; }
+        .panel { display: none; left: 8px; right: 8px; top: auto; width: auto; bottom: calc(196px + var(--safe-b)); max-height: 40vh; }
         .panel.left, .panel.right { left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); }
         .panel.open { display: grid; }
         /* One row: sheet · render/stop · sheet. Render and Stop share a cell; only one shows. */
@@ -157,13 +178,21 @@
         <div class="chips" id="envs"></div>
         <label><span>Intensity <output id="intensityOut">1.0</output></span><input id="intensity" type="range" min="0.2" max="3" step="0.05" value="1" /></label>
         <label><span>Rotation <output id="rotationOut">0°</output></span><input id="rotation" type="range" min="0" max="360" step="5" value="0" /></label>
-        <label id="skyRow" hidden><span>Sun height <output id="elevOut">35°</output></span><input id="elevation" type="range" min="5" max="80" step="1" value="35" /></label>
+        <div id="skyRow" class="dome-wrap" hidden>
+          <canvas id="dome" width="240" height="240" aria-label="Sun position. Drag the sun on the sky dome: the centre is overhead, the edge is the horizon."></canvas>
+          <span class="muted">Sun <output id="elevOut">35°</output> high, <output id="azOut">40°</output> around. Drag the sun.</span>
+        </div>
+      </section>
+      <section>
+        <h2><b>03</b>Lens</h2>
+        <div class="chips" id="lenses"></div>
+        <span class="muted" id="fovOut">35 mm full-frame, 54° field of view</span>
       </section>
     </aside>
 
     <aside class="panel right" id="panelB" aria-label="Render and export">
       <section>
-        <h2><b>03</b>Render</h2>
+        <h2><b>04</b>Render</h2>
         <label>Stop when
           <select id="stopMode">
             <option value="noise">Clean enough (noise target)</option>
@@ -186,7 +215,7 @@
         <label><span>Exposure <output id="expOut">0.0</output></span><input id="exposure" type="range" min="-4" max="4" step="0.1" value="0" /></label>
       </section>
       <section>
-        <h2><b>04</b>Export</h2>
+        <h2><b>05</b>Export</h2>
         <div class="row">
           <button id="png">PNG</button>
           <button id="exr">EXR</button>
@@ -196,6 +225,13 @@
         <p class="muted"><span id="caps"></span> · <a href="docs/guide/quickstart.html">Use Glint on your site</a></p>
       </section>
     </aside>
+
+    <img id="wipe" alt="" hidden />
+    <div class="takes" id="takesBar" aria-label="Takes">
+      <button id="addTake" type="button">+ Take</button>
+      <div class="strip" id="takes" role="list"></div>
+      <label class="wipe-ctl" id="wipeRow" hidden><span>Before</span><input id="wipeAmt" type="range" min="0" max="100" value="50" aria-label="Wipe between the take and the live frame" /><span>Live</span></label>
+    </div>
 
     <footer class="dock">
       <div class="dock-top">
