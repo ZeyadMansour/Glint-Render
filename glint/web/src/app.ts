@@ -3,7 +3,8 @@
 import '@fontsource/space-grotesk/400.css';
 import '@fontsource/space-grotesk/500.css';
 import '@fontsource/space-grotesk/600.css';
-import { Glint, GlintError, checkSupport } from './glint';
+import { Glint, GlintError, checkSupport, kelvinToRgb, type Softbox } from './glint';
+import { noiseMap, snapshot, type NoiseSnapshot } from './noise';
 
 const BASE = import.meta.env.BASE_URL;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -27,11 +28,21 @@ interface Settings {
   spectral: boolean;
   denoise: 'off' | 'fast' | 'neural';
   exposure: number;
+  /** f-number of the thin lens (0 is a pinhole) and the focal distance in scene units (0 is auto). */
+  fstop: number;
+  focus: number;
+  boxes: BoxSetting[];
+  overlay: 'off' | 'noise' | 'exposure';
 }
+
+type V3 = [number, number, number];
+/** A softbox as the app keeps it: the engine takes the colour as linear RGB, the app as kelvin. */
+interface BoxSetting { center: V3; facing: V3; size: number; power: number; kelvin: number }
 
 const DEFAULTS: Settings = {
   env: 'studio', intensity: 1, rotation: 0, elevation: 35, azimuth: 40, focal: 35, stop: 'noise', noise: 2, samples: 256,
   timeLimit: 300000, quality: 'full', caustics: false, spectral: false, denoise: 'off', exposure: 0,
+  fstop: 0, focus: 0, boxes: [], overlay: 'off',
 };
 
 const SCENES = [
@@ -393,6 +404,341 @@ function syncLightControls() {
   $('skyRow').hidden = s.env !== 'sky';
 }
 
+// ---- depth of field, softboxes, taps and overlays --------------------------------------------
+
+const add3 = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul3 = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
+const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = (a: V3): V3 => mul3(a, 1 / Math.hypot(a[0], a[1], a[2]));
+const clampRange = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+/** Softbox size from its distance to the subject: a third of the distance, within sensible limits. */
+const boxSize = (dist: number) => clampRange(dist * 0.3, 0.2, 4);
+
+type TapMode = 'orbit' | 'focus' | 'paint' | 'place';
+const TAP_MODES: { id: TapMode; label: string; hint: string }[] = [
+  { id: 'orbit', label: 'Orbit', hint: 'Drag to orbit, scroll to zoom.' },
+  { id: 'focus', label: 'Tap to focus', hint: 'Tap a surface to focus on it.' },
+  { id: 'paint', label: 'Paint highlight', hint: 'Tap a glossy surface: a softbox is placed so its highlight lands there.' },
+  { id: 'place', label: 'Place light', hint: 'Tap a surface to put a softbox just in front of it.' },
+];
+let tapMode: TapMode = 'orbit';
+let selectedBox = -1;
+let lightsQueue: Promise<void> = Promise.resolve();
+let lastSamples = 0;
+let heatTimer = 0;
+let heatBusy = false;
+let heatSnap: NoiseSnapshot | null = null;
+let markKey = '';
+
+/** The camera as a basis: eye, forward, right and up, and tan(half the vertical field of view). */
+interface Basis { eye: V3; target: V3; f: V3; r: V3; u: V3; tanH: number }
+function basis(): Basis | null {
+  if (!glint) return null;
+  const c = glint.camera.get();
+  const f = unit(sub3(c.target, c.eye));
+  const r = unit(cross3(f, c.up));
+  return { eye: c.eye, target: c.target, f, r, u: cross3(r, f), tanH: Math.tan((c.fov * Math.PI) / 360) };
+}
+const aspect = () => canvas.width / canvas.height;
+/** Image coordinates in [0, 1] (top left origin) of a world point, or null behind the eye. */
+function projectToImage(p: V3, b: Basis): { x: number; y: number } | null {
+  const d = sub3(p, b.eye);
+  const z = dot3(d, b.f);
+  if (z <= 0) return null;
+  const x = dot3(d, b.r) / (z * b.tanH * aspect());
+  const y = dot3(d, b.u) / (z * b.tanH);
+  return { x: (x + 1) / 2, y: (1 - y) / 2 };
+}
+/** Unit direction of the camera ray through an image point (same convention as the renderer). */
+function rayThroughImage(x: number, y: number, b: Basis): V3 {
+  return unit(add3(b.f, add3(mul3(b.r, (2 * x - 1) * aspect() * b.tanH), mul3(b.u, (1 - 2 * y) * b.tanH))));
+}
+/** The image's drawn box on the page: the canvas letterboxes it (object-fit: contain). */
+function drawnRect() {
+  const r = canvas.getBoundingClientRect();
+  const ia = aspect();
+  let w = r.width;
+  let h = r.height;
+  if (r.width / r.height > ia) w = h * ia;
+  else h = w / ia;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, w, h };
+}
+function imagePoint(clientX: number, clientY: number) {
+  const d = drawnRect();
+  return { x: (clientX - d.left) / d.w, y: (clientY - d.top) / d.h };
+}
+
+// Depth of field: the lens radius is focal length over f-number (the aperture diameter), in scene units.
+function applyDof() {
+  if (!glint) return;
+  const radius = s.fstop > 0 ? s.focal / s.fstop / 2000 : 0;
+  glint.setDepthOfField({ radius, focus: s.focus });
+  $('focusOut').textContent = s.focus > 0 ? `${s.focus.toFixed(2)} units` : 'auto (the camera target)';
+  $<HTMLSelectElement>('fstop').value = String(s.fstop);
+}
+
+// Softboxes: the engine is rebuilt with them on each commit, so changes are queued and run in order.
+function toSoftbox(b: BoxSetting): Softbox {
+  return { center: b.center, facing: b.facing, width: b.size, height: b.size, color: kelvinToRgb(b.kelvin), intensity: b.power };
+}
+function queueLights() {
+  lightsQueue = lightsQueue.then(async () => {
+    if (!glint) return;
+    saveSettings(s);
+    await glint.setSoftboxes(s.boxes.map(toSoftbox));
+  }).catch(fail);
+}
+function addBox(b: BoxSetting) {
+  s.boxes.push(b);
+  selectedBox = s.boxes.length - 1;
+  saveSettings(s);
+  renderBoxes();
+  syncMarks(true);
+  queueLights();
+}
+function removeBox(i: number) {
+  s.boxes.splice(i, 1);
+  selectedBox = -1;
+  saveSettings(s);
+  renderBoxes();
+  syncMarks(true);
+  queueLights();
+}
+/** A softbox up and to the side of the subject, on the camera's side, aimed at the target. */
+function addBoxAtCamera() {
+  const b = basis();
+  if (!b) return;
+  const k = Math.max(0.5, Math.hypot(...sub3(b.target, b.eye)) * 0.5);
+  const center = add3(b.target, add3(add3(mul3(b.r, -0.6 * k), mul3(b.u, 0.6 * k)), mul3(b.f, -0.4 * k)));
+  addBox({ center, facing: sub3(b.target, center), size: boxSize(k), power: 2, kelvin: 5600 });
+  say('Softbox added. Drag its marker on the image to move it.');
+}
+/** Paint the highlight: put the light where its mirror reflection off this point reaches the eye. */
+function paintHighlight(eye: V3, p: V3, normal: V3) {
+  const n = unit(normal);
+  const v = unit(sub3(eye, p));
+  const l = sub3(mul3(n, 2 * dot3(n, v)), v); // L = 2(N·V)N − V
+  const d = Math.max(0.5, Math.hypot(...sub3(eye, p)) * 0.6);
+  const center = add3(p, mul3(l, d));
+  addBox({ center, facing: mul3(l, -1), size: boxSize(d), power: 2.5, kelvin: 5600 });
+  say('Highlight painted: the key softbox now reflects this point into the camera.');
+}
+
+function renderBoxes() {
+  const list = $('boxes');
+  list.replaceChildren();
+  $('boxHint').hidden = s.boxes.length > 0;
+  s.boxes.forEach((box, i) => {
+    const row = document.createElement('div');
+    row.className = `box-row${i === selectedBox ? ' sel' : ''}`;
+    row.onclick = (e) => {
+      if ((e.target as HTMLElement).closest('input,button')) return;
+      selectedBox = i;
+      renderBoxes();
+      syncMarks(true);
+    };
+    const head = document.createElement('div');
+    head.className = 'row-head';
+    const name = document.createElement('span');
+    name.textContent = `Softbox ${i + 1}`;
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Remove';
+    del.onclick = () => removeBox(i);
+    head.append(name, del);
+    row.append(
+      head,
+      sliderRow('Size', 0.2, 4, 0.05, box.size, (v) => v.toFixed(2), (v) => (box.size = v)),
+      sliderRow('Power', 0, 10, 0.1, box.power, (v) => v.toFixed(1), (v) => (box.power = v)),
+      sliderRow('Colour', 2700, 6500, 50, box.kelvin, (v) => `${v} K`, (v) => (box.kelvin = v)),
+    );
+    list.append(row);
+  });
+}
+function sliderRow(label: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, set: (v: number) => void): HTMLElement {
+  const wrap = document.createElement('label');
+  const out = document.createElement('output');
+  out.textContent = fmt(value);
+  const name = document.createElement('span');
+  name.textContent = `${label} `;
+  name.append(out);
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = String(min);
+  input.max = String(max);
+  input.step = String(step);
+  input.value = String(value);
+  input.oninput = () => {
+    const v = Number(input.value);
+    set(v);
+    out.textContent = fmt(v);
+    saveSettings(s);
+  };
+  input.onchange = () => queueLights();
+  wrap.append(name, input);
+  return wrap;
+}
+
+// Marker overlay: one button per softbox, placed where the light sits in the picture.
+function syncMarks(force = false) {
+  const b = basis();
+  const d = drawnRect();
+  const key = JSON.stringify([b?.eye, b?.f, b?.tanH, d, canvas.width, canvas.height, s.boxes, selectedBox]);
+  if (!force && key === markKey) return;
+  markKey = key;
+  const layer = $('marks');
+  Object.assign(layer.style, { left: `${d.left}px`, top: `${d.top}px`, width: `${d.w}px`, height: `${d.h}px` });
+  layer.querySelectorAll('.mark-box').forEach((el) => el.remove());
+  if (!b) return;
+  s.boxes.forEach((box, i) => {
+    const p = projectToImage(box.center, b);
+    if (!p) return;
+    const m = document.createElement('button');
+    m.type = 'button';
+    m.className = `mark-box${i === selectedBox ? ' sel' : ''}`;
+    m.style.left = `${p.x * 100}%`;
+    m.style.top = `${p.y * 100}%`;
+    m.setAttribute('aria-label', `Softbox ${i + 1}. Drag to move.`);
+    m.onpointerdown = (e) => startBoxDrag(i, e);
+    layer.append(m);
+  });
+}
+function markLoop() {
+  syncMarks();
+  requestAnimationFrame(markLoop);
+}
+// Drag on the plane through the softbox, facing the camera. The light commits on release.
+function startBoxDrag(i: number, e: PointerEvent) {
+  e.preventDefault();
+  e.stopPropagation();
+  selectedBox = i;
+  renderBoxes();
+  const move = (ev: PointerEvent) => {
+    const b = basis();
+    if (!b) return;
+    const p = imagePoint(ev.clientX, ev.clientY);
+    const dir = rayThroughImage(p.x, p.y, b);
+    const facing = dot3(dir, b.f);
+    if (Math.abs(facing) < 1e-6) return;
+    const t = dot3(sub3(s.boxes[i].center, b.eye), b.f) / facing;
+    if (t <= 0) return;
+    s.boxes[i].center = add3(b.eye, mul3(dir, t));
+    syncMarks(true);
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    renderBoxes();
+    syncMarks(true);
+    queueLights();
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+}
+
+// Taps on the image: what a tap does depends on the tap mode.
+function setTapMode(mode: TapMode) {
+  tapMode = mode;
+  document.querySelectorAll<HTMLElement>('[data-tap]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tap === mode)));
+  say(TAP_MODES.find((m) => m.id === mode)?.hint ?? '');
+}
+function tap(e: PointerEvent) {
+  const b = basis();
+  if (!b || !glint) return;
+  const p = imagePoint(e.clientX, e.clientY);
+  if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return;
+  const dir = rayThroughImage(p.x, p.y, b);
+  const hit = glint.raycast(b.eye, dir);
+  if (!hit) {
+    say('Nothing there: tap a surface.', true);
+    return;
+  }
+  if (tapMode === 'focus') {
+    // Focus is the depth along the view axis, not the distance along the ray.
+    s.focus = Math.round(hit.t * dot3(dir, b.f) * 100) / 100;
+    saveSettings(s);
+    applyDof();
+    say(`Focus set to ${s.focus.toFixed(2)} units.`);
+  } else if (tapMode === 'paint') {
+    paintHighlight(b.eye, hit.point, hit.normal);
+  } else if (tapMode === 'place') {
+    const n = unit(hit.normal);
+    const d = Math.max(0.3, hit.t * 0.5);
+    addBox({ center: add3(hit.point, mul3(n, d)), facing: mul3(n, -1), size: boxSize(d), power: 2, kelvin: 5600 });
+    say('Light placed in front of the surface.');
+  }
+}
+
+// Overlays: a noise heatmap from two snapshots of the accumulation, or an exposure check on linear light.
+function clearHeat() {
+  const c = $<HTMLCanvasElement>('heat');
+  c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+  heatSnap = null;
+}
+function scheduleOverlay(soon = false) {
+  if (s.overlay === 'off' || heatTimer) return;
+  heatTimer = window.setTimeout(() => {
+    heatTimer = 0;
+    void updateOverlay().catch(() => undefined);
+  }, soon ? 0 : 1200);
+}
+async function updateOverlay() {
+  if (!glint || s.overlay === 'off' || heatBusy) return;
+  heatBusy = true;
+  try {
+    const img = await glint.readImage();
+    const heat = $<HTMLCanvasElement>('heat');
+    const g = heat.getContext('2d');
+    if (!g) return;
+    if (s.overlay === 'exposure') {
+      heat.width = img.width;
+      heat.height = img.height;
+      const out = g.createImageData(img.width, img.height);
+      const gain = 2 ** s.exposure;
+      for (let i = 0, p = 0; i < img.data.length; i += 3, p += 4) {
+        const l = gain * (0.2126 * img.data[i] + 0.7152 * img.data[i + 1] + 0.0722 * img.data[i + 2]);
+        const c = l >= 4 ? [255, 60, 60] : l >= 1.5 ? [255, 214, 60] : l < 0.01 ? [70, 150, 255] : null;
+        if (!c) continue;
+        out.data.set([c[0], c[1], c[2], 190], p);
+      }
+      g.putImageData(out, 0, 0);
+      return;
+    }
+    if (lastSamples < 1) return;
+    const cur = snapshot(img, lastSamples);
+    if (!heatSnap || cur.samples < heatSnap.samples) {
+      heatSnap = cur; // first look, or the accumulation restarted
+      return;
+    }
+    if (cur.samples < heatSnap.samples * 2) return; // compare once the sample count has doubled
+    const map = noiseMap(heatSnap, cur, { exposure: 2 ** s.exposure, toneMap: 'aces' });
+    heatSnap = cur;
+    if (!map) return;
+    heat.width = map.width;
+    heat.height = map.height;
+    const out = g.createImageData(map.width, map.height);
+    for (let c = 0; c < map.percent.length; c++) {
+      const v = map.percent[c];
+      const col = v >= 6 ? [255, 60, 60] : v >= 3 ? [255, 150, 50] : v >= 1 ? [255, 214, 60] : null;
+      if (col) out.data.set([col[0], col[1], col[2], 170], c * 4);
+    }
+    g.putImageData(out, 0, 0);
+  } finally {
+    heatBusy = false;
+  }
+}
+function setOverlay(mode: Settings['overlay']) {
+  s.overlay = mode;
+  saveSettings(s);
+  $<HTMLSelectElement>('overlay').value = mode;
+  if (mode === 'off') clearHeat();
+  else scheduleOverlay(true);
+}
+
 // ---- wiring --------------------------------------------------------------------------------
 
 function bindControls() {
@@ -522,6 +868,46 @@ function bindControls() {
     try { await reapplyTransport(); } catch (e) { fail(e); }
   };
 
+  // Lens: depth of field, focus and what a tap does
+  const fstop = $<HTMLSelectElement>('fstop');
+  fstop.value = String(s.fstop);
+  fstop.onchange = () => {
+    s.fstop = Number(fstop.value);
+    saveSettings(s);
+    applyDof();
+  };
+  const tapModes = $('tapModes');
+  for (const m of TAP_MODES) {
+    const b = document.createElement('button');
+    b.textContent = m.label;
+    b.dataset.tap = m.id;
+    b.onclick = () => setTapMode(m.id);
+    tapModes.append(b);
+  }
+  setTapMode('orbit');
+  const canvasTap = { x: 0, y: 0, on: false };
+  canvas.addEventListener('pointerdown', (e) => {
+    canvasTap.x = e.clientX;
+    canvasTap.y = e.clientY;
+    canvasTap.on = true;
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!canvasTap.on || tapMode === 'orbit' || Math.hypot(e.clientX - canvasTap.x, e.clientY - canvasTap.y) > 6) return;
+    canvasTap.on = false;
+    try {
+      tap(e);
+    } catch (err) {
+      fail(err);
+    }
+  });
+  $('addBox').onclick = addBoxAtCamera;
+
+  // Overlay
+  const overlay = $<HTMLSelectElement>('overlay');
+  overlay.value = s.overlay;
+  overlay.onchange = () => setOverlay(overlay.value as Settings['overlay']);
+  window.addEventListener('resize', () => syncMarks(true));
+
   // Export
   const exportAs = (name: string, id: string) => ($(id).onclick = async () => {
     if (!glint) return;
@@ -600,6 +986,19 @@ function commands(): Command[] {
     { group: 'Camera', label: 'Lens: 50 mm', keys: 'lens focal 50 normal', run: () => setLens(50) },
     { group: 'Camera', label: 'Lens: 85 mm portrait', keys: 'lens focal 85 portrait', run: () => setLens(85) },
     { group: 'Camera', label: 'Lens: 100 mm macro', keys: 'lens focal 100 macro', run: () => setLens(100) },
+    { group: 'Lens', label: 'Depth of field: off (everything sharp)', keys: 'depth field dof off pinhole sharp', run: () => { s.fstop = 0; saveSettings(s); applyDof(); } },
+    { group: 'Lens', label: 'Depth of field: f/2.8', keys: 'depth field dof blur bokeh f2.8', run: () => { s.fstop = 2.8; saveSettings(s); applyDof(); } },
+    { group: 'Lens', label: 'Depth of field: f/1.4 (shallow)', keys: 'depth field dof blur bokeh shallow f1.4', run: () => { s.fstop = 1.4; saveSettings(s); applyDof(); } },
+    { group: 'Lens', label: 'Focus: auto (camera target)', keys: 'focus auto target reset', run: () => { s.focus = 0; saveSettings(s); applyDof(); } },
+    { group: 'Lens', label: 'Tap to focus', keys: 'tap focus pick autofocus', run: () => setTapMode('focus') },
+    { group: 'Lens', label: 'Tap to paint a highlight', keys: 'tap paint highlight specular reflection', run: () => setTapMode('paint') },
+    { group: 'Lens', label: 'Tap to place a light', keys: 'tap place light softbox', run: () => setTapMode('place') },
+    { group: 'Lens', label: 'Tap to orbit (default)', keys: 'tap orbit drag camera', run: () => setTapMode('orbit') },
+    { group: 'Light', label: 'Add a softbox', keys: 'softbox light add key fill area', run: addBoxAtCamera },
+    { group: 'Light', label: 'Remove all softboxes', keys: 'softbox light remove clear', run: () => { s.boxes = []; selectedBox = -1; saveSettings(s); renderBoxes(); syncMarks(true); queueLights(); } },
+    { group: 'Render', label: 'Overlay: noise heatmap', keys: 'overlay noise heatmap grain', run: () => setOverlay('noise') },
+    { group: 'Render', label: 'Overlay: exposure check', keys: 'overlay exposure clipping crushed zebra', run: () => setOverlay('exposure') },
+    { group: 'Render', label: 'Overlay: off', keys: 'overlay off hide', run: () => setOverlay('off') },
     { group: 'App', label: 'Load your own model…', keys: 'model glb gltf open file upload', run: click('#pickModel') },
     { group: 'App', label: 'Install the app', keys: 'install home screen pwa', run: () => { if (!$('install').hidden) $('install').click(); else say('Install: use your browser menu (iPhone: Share, then Add to Home Screen).'); } },
   ];
@@ -749,10 +1148,12 @@ async function main() {
     ...transportOptions(),
     onProgress: (p) => {
       pill('pillSamples', `${p.samples} spp`);
+      lastSamples = p.samples;
       if (p.noise !== undefined) {
         pill('pillNoise', `noise ${p.noise.toFixed(1)}%`, p.noise <= s.noise ? 'ok' : '');
         setFringe(p.noise * 0.9);
       }
+      scheduleOverlay();
     },
     onError: fail,
     onRecovered: () => say('The GPU reset and the render was restored.'),
@@ -764,9 +1165,13 @@ async function main() {
   bindControls();
   setupPalette();
   setLens(s.focal);
+  applyDof();
+  renderBoxes();
+  if (s.boxes.length) queueLights();
   await applyEnv();
   await pickScene('blocks');
   setLens(s.focal);
+  markLoop();
 }
 
 main().catch(fail);

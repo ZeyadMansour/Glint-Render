@@ -29,9 +29,36 @@ struct CameraUniforms {
     right: vec3<f32>,
     aspect: f32,
     up: vec3<f32>,
-    _p0: u32,
+    lens_radius: f32,
     forward: vec3<f32>,
-    _p1: u32,
+    focus_dist: f32,
+}
+
+// A camera ray: origin and unit direction.
+struct CameraRay {
+    org: vec3<f32>,
+    dir: vec3<f32>,
+}
+
+// Camera ray through the image point `ndc` (-1..1 on both axes). `lens` is a uniform 2D sample:
+// a pinhole ignores it; a thin lens (lens_radius > 0) leaves from a point on the aperture disk
+// and aims at the matching point of the focal plane, so only that plane is sharp.
+fn camera_ray(camera: CameraUniforms, ndc: vec2<f32>, lens: vec2<f32>) -> CameraRay {
+    let pinhole = normalize(
+        camera.forward
+        + camera.right * (ndc.x * camera.aspect * camera.tan_half_fov)
+        + camera.up * (ndc.y * camera.tan_half_fov),
+    );
+    if (camera.lens_radius <= 0.0) {
+        return CameraRay(camera.origin, pinhole);
+    }
+    // The point on the focal plane that the pinhole ray meets (its depth is focus_dist).
+    let focus = camera.origin + pinhole * (camera.focus_dist / dot(pinhole, camera.forward));
+    // A uniform point on the aperture disk.
+    let r = camera.lens_radius * sqrt(lens.x);
+    let a = 6.283185307 * lens.y;
+    let org = camera.origin + (camera.right * cos(a) + camera.up * sin(a)) * r;
+    return CameraRay(org, normalize(focus - org));
 }
 
 struct GpuBvhNode {

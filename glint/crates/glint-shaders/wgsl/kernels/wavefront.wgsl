@@ -129,12 +129,13 @@ fn wf_init(@builtin(global_invocation_id) gid: vec3<u32>) {
     s.post = vec4<f32>(0.0);
     s.wl = vec4<f32>(1.0);
     s.disp = 0u;
-    s.dir = normalize(
-        camera.forward
-        + camera.right * (ndc.x * camera.aspect * camera.tan_half_fov)
-        + camera.up * (ndc.y * camera.tan_half_fov),
-    );
-    s.org = camera.origin;
+    var lens = vec2<f32>(0.5, 0.5);
+    if (camera.lens_radius > 0.0) {
+        lens = vec2<f32>(rng_next(&rng), rng_next(&rng));
+    }
+    let cam = camera_ray(camera, ndc, lens);
+    s.dir = cam.dir;
+    s.org = cam.org;
     s.bounce = 0u;
     s.pixel = pixel;
     s.dim = rng.dim;

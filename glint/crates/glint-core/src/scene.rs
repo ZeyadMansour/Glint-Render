@@ -88,6 +88,15 @@ pub struct Sphere {
     pub material: u32,
 }
 
+/// Thin-lens depth of field. The default (`radius` 0) is a pinhole: everything is in focus.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Lens {
+    /// Aperture radius in scene units (0: pinhole).
+    pub radius: f32,
+    /// Distance to the plane in focus, along the view direction. 0: the distance to the target.
+    pub focus_dist: f32,
+}
+
 /// Pinhole camera.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
@@ -113,10 +122,22 @@ impl Camera {
             right,
             aspect,
             up,
-            _p0: 0,
+            lens_radius: 0.0,
             forward,
-            _p1: 0,
+            focus_dist: 0.0,
         }
+    }
+
+    /// GPU uniforms with a thin lens: rays leave a disk of `lens.radius` and meet on the focal plane.
+    pub fn uniforms_with_lens(&self, aspect: f32, lens: Lens) -> CameraUniforms {
+        let mut u = self.uniforms(aspect);
+        u.lens_radius = lens.radius.max(0.0);
+        u.focus_dist = if lens.focus_dist > 0.0 {
+            lens.focus_dist
+        } else {
+            length(sub(self.target, self.origin))
+        };
+        u
     }
 }
 
@@ -143,6 +164,8 @@ pub struct Scene {
     pub emissive_textures: Vec<Vec<u8>>,
     /// Optional equirectangular environment map; replaces `environment` when set.
     pub envmap: Option<crate::envmap::EnvMap>,
+    /// Depth of field (default: pinhole).
+    pub lens: Lens,
     /// Reusable meshes (prototypes), placed by [`Scene::instances`].
     pub prototypes: Vec<Vec<Triangle>>,
     /// Placed copies of prototypes. Instanced geometry cannot emit light.
@@ -273,6 +296,7 @@ impl Scene {
             normal_textures: Vec::new(),
             emissive_textures: Vec::new(),
             envmap: None,
+            lens: Lens::default(),
             prototypes: Vec::new(),
             instances: Vec::new(),
         }
@@ -353,6 +377,61 @@ impl Scene {
         } else {
             self.add_quad(q[0], q[3], q[2], q[1], material);
         }
+    }
+
+    /// Add a one-sided rectangular emitter (a softbox) centred at `centre`, `width` by `height`
+    /// in its own plane, emitting `radiance` from the side `facing` points to. `facing` need not
+    /// be unit length, and the plane's orientation about `facing` is arbitrary.
+    pub fn add_softbox(
+        &mut self,
+        centre: Vec3,
+        facing: Vec3,
+        width: f32,
+        height: f32,
+        radiance: Vec3,
+    ) -> Result<(), String> {
+        let len = |a: Vec3| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let fl = len(facing);
+        if !(fl > 1e-6 && fl.is_finite()) {
+            return Err("softbox facing must be a non-zero vector".into());
+        }
+        if !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
+            return Err("softbox width and height must be positive".into());
+        }
+        if radiance.iter().any(|c| !(*c >= 0.0 && c.is_finite())) {
+            return Err("softbox radiance must be finite and non-negative".into());
+        }
+        let n = [facing[0] / fl, facing[1] / fl, facing[2] / fl];
+        // Any axis not parallel to n gives a tangent; the cross products make an orthonormal frame.
+        let helper = if n[1].abs() < 0.9 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let cross = |a: Vec3, b: Vec3| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let u = cross(n, helper);
+        let ul = len(u);
+        let u = [u[0] / ul, u[1] / ul, u[2] / ul];
+        let v = cross(n, u);
+        let (hw, hh) = (width * 0.5, height * 0.5);
+        let at = |sx: f32, sy: f32| {
+            [
+                centre[0] + u[0] * sx * hw + v[0] * sy * hh,
+                centre[1] + u[1] * sx * hw + v[1] * sy * hh,
+                centre[2] + u[2] * sx * hw + v[2] * sy * hh,
+            ]
+        };
+        let quad = [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)];
+        let towards = [centre[0] + n[0], centre[1] + n[1], centre[2] + n[2]];
+        let mat = self.add_material([0.0; 3], radiance);
+        self.add_quad_facing(quad, towards, mat);
+        Ok(())
     }
 
     /// Add an axis-aligned box of half extents `half` centred at `center`,

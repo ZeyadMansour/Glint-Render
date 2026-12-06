@@ -46,9 +46,9 @@ fn shared_structs() -> Vec<Shared> {
                 offset_of!(CameraUniforms, right),
                 offset_of!(CameraUniforms, aspect),
                 offset_of!(CameraUniforms, up),
-                offset_of!(CameraUniforms, _p0),
+                offset_of!(CameraUniforms, lens_radius),
                 offset_of!(CameraUniforms, forward),
-                offset_of!(CameraUniforms, _p1),
+                offset_of!(CameraUniforms, focus_dist),
             ],
         },
         Shared {

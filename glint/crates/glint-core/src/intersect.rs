@@ -87,6 +87,58 @@ pub fn closest_triangle_brute(
     best
 }
 
+/// The nearest static surface along a ray (triangles and spheres; instanced prototypes are
+/// not pickable yet).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hit {
+    /// Ray parameter of the hit.
+    pub t: f32,
+    /// World-space hit point.
+    pub point: Vec3,
+    /// Unit normal, flipped to face the ray origin.
+    pub normal: Vec3,
+    /// Index into [`Scene::materials`].
+    pub material: u32,
+}
+
+/// Brute-force closest hit over the scene's triangles and spheres (a picking query, not a
+/// render path: it is linear in the primitive count).
+pub fn closest_hit(scene: &crate::Scene, o: Vec3, d: Vec3) -> Option<Hit> {
+    let mut best: Option<Hit> = None;
+    let mut tmax = f32::INFINITY;
+    for tri in &scene.triangles {
+        if let Some(t) = ray_triangle(o, d, tri, tmax) {
+            tmax = t;
+            let n = normalize(cross(sub(tri.v[1], tri.v[0]), sub(tri.v[2], tri.v[0])));
+            best = Some(Hit {
+                t,
+                point: add(o, scale(d, t)),
+                normal: face(n, d),
+                material: tri.material,
+            });
+        }
+    }
+    for sph in &scene.spheres {
+        if let Some(t) = ray_sphere(o, d, sph, tmax) {
+            tmax = t;
+            let p = add(o, scale(d, t));
+            let n = normalize(sub(p, sph.center));
+            best = Some(Hit {
+                t,
+                point: p,
+                normal: face(n, d),
+                material: sph.material,
+            });
+        }
+    }
+    best
+}
+
+/// `n` flipped if needed so that it opposes the ray direction `d`.
+fn face(n: Vec3, d: Vec3) -> Vec3 {
+    if dot(n, d) > 0.0 { scale(n, -1.0) } else { n }
+}
+
 /// Closest triangle hit via BVH traversal (near child first).
 pub fn closest_triangle_bvh(
     nodes: &[GpuBvhNode],
@@ -203,5 +255,75 @@ mod tests {
         let inn = ray_sphere([0.0; 3], [0.0, 0.0, -1.0], &s, f32::INFINITY).unwrap();
         assert!((inn - 1.0).abs() < 1e-5);
         assert!(ray_sphere([0.0, 2.0, 5.0], [0.0, 0.0, -1.0], &s, f32::INFINITY).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+    use crate::{Camera, Scene};
+
+    #[test]
+    fn closest_hit_finds_the_nearest_surface_and_faces_the_ray() {
+        let mut scene = Scene::new(Camera {
+            origin: [0.0, 1.0, 5.0],
+            target: [0.0, 1.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            vfov_deg: 40.0,
+        });
+        let m = scene.add_material([0.5; 3], [0.0; 3]);
+        // A floor quad at y = 0 and a sphere of radius 1 above it at y = 3.
+        scene.add_quad(
+            [-5.0, 0.0, -5.0],
+            [5.0, 0.0, -5.0],
+            [5.0, 0.0, 5.0],
+            [-5.0, 0.0, 5.0],
+            m,
+        );
+        scene.add_sphere([0.0, 3.0, 0.0], 1.0, m);
+        // Looking straight down from above: the sphere's top is nearer than the floor.
+        let h = closest_hit(&scene, [0.0, 10.0, 0.0], [0.0, -1.0, 0.0]).unwrap();
+        assert!((h.t - 6.0).abs() < 1e-4, "t = {}", h.t);
+        assert!((h.normal[1] - 1.0).abs() < 1e-4, "normal {:?}", h.normal);
+        // Looking up from below the floor: the normal is flipped to face the ray.
+        let h = closest_hit(&scene, [0.0, -2.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
+        assert!((h.normal[1] + 1.0).abs() < 1e-4, "normal {:?}", h.normal);
+        assert!(closest_hit(&scene, [0.0, 10.0, 0.0], [0.0, 1.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn softbox_emits_from_its_facing_side_only() {
+        let mut scene = Scene::new(Camera {
+            origin: [0.0, 1.0, 5.0],
+            target: [0.0, 1.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            vfov_deg: 40.0,
+        });
+        // A 2 x 1 softbox at height 4, facing down (towards the floor).
+        scene
+            .add_softbox([0.0, 4.0, 0.0], [0.0, -1.0, 0.0], 2.0, 1.0, [3.0, 2.0, 1.0])
+            .unwrap();
+        // Hit from below: the front (emitting) side faces down, so the ray from underneath
+        // sees the back of the box, whose normal faces up.
+        let below = closest_hit(&scene, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
+        assert!((below.t - 4.0).abs() < 1e-4 && below.normal[1] < -0.99);
+        let mat = scene.materials[below.material as usize];
+        assert_eq!(mat.emission, [3.0, 2.0, 1.0]);
+        // The box lies in the plane y = 4: width 2 along z, height 1 along x.
+        let up = [0.0, 1.0, 0.0];
+        assert!((closest_hit(&scene, [0.0, 0.0, 0.9], up).unwrap().point[1] - 4.0).abs() < 1e-4);
+        assert!(closest_hit(&scene, [0.0, 0.0, 1.2], up).is_none());
+        assert!(closest_hit(&scene, [0.4, 0.0, 0.0], up).is_some());
+        assert!(closest_hit(&scene, [0.6, 0.0, 0.0], up).is_none());
+        assert!(
+            scene
+                .add_softbox([0.0; 3], [0.0; 3], 1.0, 1.0, [1.0; 3])
+                .is_err()
+        );
+        assert!(
+            scene
+                .add_softbox([0.0; 3], [0.0, 1.0, 0.0], 0.0, 1.0, [1.0; 3])
+                .is_err()
+        );
     }
 }

@@ -66,3 +66,37 @@ export function estimateNoise(earlier: NoiseSnapshot, later: NoiseSnapshot, t: D
   }
   return count ? Math.sqrt(sum / count) * 100 : null;
 }
+
+/**
+ * Per-cell noise (percent, as in {@link estimateNoise}) on the subsampled grid of two snapshots,
+ * for a heatmap. Cells follow the snapshot grid, so the map is `width` × `height` cells of the
+ * subsampled image, not of every pixel. Returns null when the snapshots cannot be compared.
+ */
+export function noiseMap(earlier: NoiseSnapshot, later: NoiseSnapshot, t: DisplayTransform): { width: number; height: number; percent: Float32Array } | null {
+  const n1 = earlier.samples;
+  const n2 = later.samples;
+  const m = n2 - n1;
+  if (n1 < 1 || m < 1 || earlier.rgb.length !== later.rgb.length || earlier.width !== later.width || earlier.height !== later.height) {
+    return null;
+  }
+  const stride = later.stride;
+  const x0 = Math.floor(stride / 2);
+  const gw = later.width > x0 ? Math.ceil((later.width - x0) / stride) : 0;
+  const gh = later.height > x0 ? Math.ceil((later.height - x0) / stride) : 0;
+  const cells = gw * gh;
+  if (cells === 0 || cells * 3 !== later.rgb.length) return null;
+  const scale = (n1 * m) / (n2 * n2);
+  const percent = new Float32Array(cells);
+  for (let c = 0; c < cells; c++) {
+    const i = c * 3;
+    let d2 = 0;
+    for (let k = 0; k < 3; k++) {
+      const a = earlier.rgb[i + k];
+      const b = (n2 * later.rgb[i + k] - n1 * a) / m;
+      const d = display(a, t) - display(b, t);
+      d2 += d * d;
+    }
+    percent[c] = Math.sqrt((d2 / 3) * scale) * 100;
+  }
+  return { width: gw, height: gh, percent };
+}

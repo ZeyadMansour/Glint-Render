@@ -129,6 +129,45 @@ try {
   check(await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).env === 'studio'), 'clicking a take restores its light');
   check(await page.evaluate(() => !document.getElementById('wipe').hidden && !document.getElementById('wipeRow').hidden), 'the take shows against the live frame with a wipe');
 
+  // Depth of field: pick an f-number, then tap the image to focus on what is under the finger.
+  await page.evaluate(() => { const f = document.getElementById('fstop'); f.value = '2.8'; f.dispatchEvent(new Event('change')); });
+  check(await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).fstop === 2.8), 'depth of field f/2.8 is remembered');
+  await page.evaluate(() => document.querySelector('[data-tap="focus"]').click());
+  const cv = await page.locator('#view').boundingBox();
+  await page.mouse.click(cv.x + cv.width / 2, cv.y + cv.height / 2);
+  await page.waitForFunction(() => /Focus set|Nothing there/.test(document.getElementById('status').textContent), null, { timeout: 900000 });
+  const focus = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).focus);
+  check(focus > 0 && /units/.test(await page.evaluate(() => document.getElementById('focusOut').textContent)), `tap to focus sets the focal distance (${focus})`);
+
+  // Paint the highlight: tapping a surface places a softbox whose reflection lands on it.
+  await page.evaluate(() => document.querySelector('[data-tap="paint"]').click());
+  await page.mouse.click(cv.x + cv.width / 2, cv.y + cv.height / 2);
+  await page.waitForFunction(() => /Highlight painted|Nothing there/.test(document.getElementById('status').textContent), null, { timeout: 900000 });
+  const boxes = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).boxes.length);
+  check(boxes === 1, `paint highlight adds one softbox (${boxes})`);
+  await page.evaluate(() => document.querySelector('[data-tap="orbit"]').click());
+  check(await page.evaluate(() => document.querySelectorAll('#boxes .box-row').length === 1 && document.querySelectorAll('.mark-box').length === 1), 'the softbox is listed and marked on the image');
+
+  // Drag the softbox marker: the light moves, and its centre is saved on release.
+  const boxBefore = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).boxes[0].center);
+  const mk = await page.locator('.mark-box').first().boundingBox();
+  await page.mouse.move(mk.x + mk.width / 2, mk.y + mk.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(mk.x + mk.width / 2 + 40, mk.y + mk.height / 2 + 10, { steps: 4 });
+  await page.mouse.up();
+  const boxAfter = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).boxes[0].center);
+  check(boxAfter.some((v, i) => Math.abs(v - boxBefore[i]) > 1e-3), 'dragging the softbox marker moves the light');
+
+  // Overlay: the exposure check paints a colour map of the frame.
+  await page.evaluate(() => { const o = document.getElementById('overlay'); o.value = 'exposure'; o.dispatchEvent(new Event('change')); });
+  await page.waitForFunction(() => document.getElementById('heat').width > 1, null, { timeout: 900000 });
+  check(true, 'exposure overlay draws over the frame');
+  await page.evaluate(() => { const o = document.getElementById('overlay'); o.value = 'off'; o.dispatchEvent(new Event('change')); });
+
+  // Remove the softbox again.
+  await page.evaluate(() => document.querySelector('#boxes .box-row button').click());
+  check(await page.evaluate(() => document.querySelectorAll('#boxes .box-row').length === 0), 'a softbox can be removed');
+
   // Exports download files.
   for (const [id, name] of [['png', 'glint-render.png'], ['exr', 'glint-render.exr']]) {
     const [download] = await Promise.all([

@@ -19,7 +19,8 @@
  */
 import { estimateNoise, snapshot, type NoiseSnapshot } from './noise';
 import init, { GlintWeb, GlintScene, GlintEnvImage, builtinScene, decodeHdr, loadGltfLit, skyImage } from './pkg/glint_web.js';
-import { GlintCamera, type CameraState } from './camera';
+import { GlintCamera, type CameraState, type Vec3 } from './camera';
+import { softboxArray, type DepthOfField, type Softbox } from './lights';
 import { GlintError, WebGpuUnavailableError, checkSupport, toGlintError } from './errors';
 import { encodeExr, encodePng, type LinearImage } from './export';
 import { loadGltfSource, type MaterialHook, type SceneSource } from './loader';
@@ -29,6 +30,8 @@ export type { GlintErrorCode } from './errors';
 export type { CameraState, OrbitParams, Vec3 } from './camera';
 export type { GltfMaterial, MaterialHook, SceneSource } from './loader';
 export type { LinearImage } from './export';
+export type { DepthOfField, Softbox } from './lights';
+export { kelvinToRgb } from './lights';
 export { GlintCamera } from './camera';
 
 /** Built-in scenes, for demos and tests. */
@@ -243,6 +246,11 @@ export class Glint {
   private rate = { t: performance.now(), n: 0, sps: 0 };
   private pacing = { inFlight: 0, since: performance.now() };
   private envMap: EnvState | null = null;
+  /** Softboxes in the engine's flat layout (11 floats each), or null for none. */
+  private softboxes: Float32Array | null = null;
+  private lens: { radius: number; focus: number } = { radius: 0, focus: 0 };
+  /** A cached handle to the scene for picking (see {@link raycast}). */
+  private pick: GlintScene | null = null;
   private job: { opts: RenderOptions; resolve: (r: RenderResult) => void; t0: number } | null = null;
   /** Noise tracking: last snapshot, latest estimate, and whether a check is running. */
   private noise: { snap: NoiseSnapshot | null; value: number | undefined; busy: boolean; gen: number } = { snap: null, value: undefined, busy: false, gen: 0 };
@@ -307,16 +315,36 @@ export class Glint {
     );
   }
 
-  private static async makeEngine(canvas: HTMLCanvasElement, source: Source, opts: GlintOptions, env: EnvState | null = null): Promise<GlintWeb> {
+  private static async makeEngine(
+    canvas: HTMLCanvasElement,
+    source: Source,
+    opts: GlintOptions,
+    env: EnvState | null = null,
+    softboxes: Float32Array | null = null,
+  ): Promise<GlintWeb> {
     const mode = Glint.modeBits(opts);
     try {
-      if (env) {
-        const base = source.kind === 'scene' ? source.handle : Glint.builtinHandle('cornell');
+      if (env || softboxes) {
+        // Each step returns a new handle; the source's own handle is left alone.
+        const owned = source.kind === 'scene' ? null : Glint.builtinHandle('cornell');
+        let scene = (owned ?? (source as { handle: GlintScene }).handle).cloneHandle();
+        owned?.free();
         try {
-          return await GlintWeb.createScene(canvas, mode, 0, base.withEnvironmentMap(env.image, env.intensity, env.rotation));
-        } finally {
-          if (base !== (source as { handle?: GlintScene }).handle) base.free();
+          if (env) {
+            const next = scene.withEnvironmentMap(env.image, env.intensity, env.rotation);
+            scene.free();
+            scene = next;
+          }
+          if (softboxes) {
+            const next = scene.withSoftboxes(softboxes);
+            scene.free();
+            scene = next;
+          }
+        } catch (e) {
+          scene.free();
+          throw e;
         }
+        return await GlintWeb.createScene(canvas, mode, 0, scene);
       }
       if (source.kind === 'scene') return await GlintWeb.createScene(canvas, mode, 0, source.handle.cloneHandle());
       if (mode === 0 || mode === 1 || opts.bruteForce) {
@@ -462,7 +490,9 @@ export class Glint {
     const cam = keepCamera ? this.getCamera() : null;
     const wasRunning = this.raf !== 0;
     this.stop();
-    const engine = await Glint.makeEngine(this.canvas, source, this.opts, this.envMap);
+    const engine = await Glint.makeEngine(this.canvas, source, this.opts, this.envMap, this.softboxes);
+    this.pick?.free();
+    this.pick = null;
     if (this.source.kind === 'scene' && this.source.handle !== (source as { handle?: GlintScene }).handle) this.source.handle.free();
     this.engine.free();
     this.engine = engine;
@@ -477,6 +507,7 @@ export class Glint {
     this.engine.setDisplay(2 ** this.display.exposure, this.display.toneMap === 'aces');
     if (this.maxBounces !== undefined) this.engine.setMaxBounces(this.maxBounces);
     if (this.environment) this.engine.setEnvironment(...this.environment);
+    this.engine.setLens(this.lens.radius, this.lens.focus);
     this.restarted();
   }
 
@@ -498,6 +529,52 @@ export class Glint {
     this.canvas.width = Math.round(width);
     this.canvas.height = Math.round(height);
     await this.replaceSource(this.source, true);
+  }
+
+  // ---- lights and lens ---------------------------------------------------------------------
+
+  /**
+   * Replace the softboxes: one-sided rectangular lights added to the scene (an empty array removes
+   * them). They are added on top of the scene's own lights and environment. Rebuilds the renderer
+   * (about a second), keeping the camera; accumulation restarts. Call it on pointer-up when
+   * dragging, not on every move.
+   */
+  async setSoftboxes(boxes: readonly Softbox[]): Promise<void> {
+    this.assertLive();
+    const flat = softboxArray(boxes);
+    this.softboxes = flat.length ? flat : null;
+    await this.replaceSource(this.source, true);
+  }
+
+  /**
+   * Depth of field from a thin lens. `radius` is the aperture radius in scene units (0 is a pinhole
+   * with everything in focus); `focus` is the focal distance from the eye (0 or omitted focuses on
+   * the camera target). Restarts accumulation.
+   */
+  setDepthOfField(dof: DepthOfField): void {
+    this.assertLive();
+    const radius = dof.radius;
+    const focus = dof.focus ?? 0;
+    if (!(Number.isFinite(radius) && radius >= 0 && Number.isFinite(focus) && focus >= 0)) {
+      throw new GlintError('invalid-argument', 'setDepthOfField needs a radius and focus that are finite and not negative.');
+    }
+    this.lens = { radius, focus };
+    this.engine.setLens(radius, focus);
+    this.restarted();
+  }
+
+  /**
+   * The nearest surface along a ray from `origin` in direction `dir` (scene units), for picking:
+   * tap-to-focus, or placing a light on a surface. Returns the hit distance `t`, the world point,
+   * the unit normal (facing the ray) and the material index, or null on a miss. It tests the
+   * scene's static geometry (not softboxes), brute force, so the cost grows with the triangle count.
+   */
+  raycast(origin: Vec3, dir: Vec3): { t: number; point: Vec3; normal: Vec3; material: number } | null {
+    this.assertLive();
+    this.pick ??= this.source.kind === 'scene' ? this.source.handle.cloneHandle() : Glint.builtinHandle('cornell');
+    const h = this.pick.raycast(new Float32Array([...origin, ...dir]));
+    if (h.length === 0) return null;
+    return { t: h[0], point: [h[1], h[2], h[3]], normal: [h[4], h[5], h[6]], material: h[7] };
   }
 
   // ---- lights and settings -----------------------------------------------------------------
@@ -855,6 +932,8 @@ export class Glint {
     this.disposed = true;
     this.envMap?.image.free();
     this.envMap = null;
+    this.pick?.free();
+    this.pick = null;
     this.camera.dispose();
     this.engine.free();
     if (this.source.kind === 'scene') this.source.handle.free();

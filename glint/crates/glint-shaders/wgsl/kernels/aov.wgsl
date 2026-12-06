@@ -88,11 +88,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         (f32(gid.x) + 0.5) / f32(params.width) * 2.0 - 1.0,
         1.0 - (f32(gid.y) + 0.5) / f32(params.height) * 2.0,
     );
-    let dir = normalize(
-        camera.forward
-        + camera.right * (ndc.x * camera.aspect * camera.tan_half_fov)
-        + camera.up * (ndc.y * camera.tan_half_fov),
-    );
+    // Guides are pinhole: the denoiser's albedo and normal buffers stay sharp under the lens.
+    let dir = camera_ray(camera, ndc, vec2<f32>(0.5, 0.5)).dir;
     let g = trace_guide(camera.origin, dir);
     let hit_flag = select(0.0, 1.0, g.depth < 1e4);
     aov_albedo[pixel] = vec4<f32>(g.albedo, hit_flag);

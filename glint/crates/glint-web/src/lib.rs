@@ -217,6 +217,63 @@ mod web {
         pub fn has_environment_map(&self) -> bool {
             self.scene.envmap.is_some()
         }
+
+        /// A handle to this scene with softboxes added. `v` holds 11 numbers per softbox: centre
+        /// xyz, facing xyz (the side that emits, towards the scene), width, height and radiance
+        /// rgb. Softboxes are one-sided emissive quads; pass the same base handle each time, since
+        /// the boxes are appended to the scene.
+        #[wasm_bindgen(js_name = withSoftboxes)]
+        pub fn with_softboxes(&self, v: Vec<f32>) -> Result<GlintScene, JsError> {
+            if !v.len().is_multiple_of(11) || v.iter().any(|x| !x.is_finite()) {
+                return Err(JsError::new(
+                    "softboxes need 11 finite numbers each: centre, facing, width, height, radiance",
+                ));
+            }
+            let mut scene = (*self.scene).clone();
+            for b in v.chunks_exact(11) {
+                scene
+                    .add_softbox(
+                        [b[0], b[1], b[2]],
+                        [b[3], b[4], b[5]],
+                        b[6],
+                        b[7],
+                        [b[8], b[9], b[10]],
+                    )
+                    .map_err(js_err)?;
+            }
+            Ok(GlintScene {
+                scene: std::rc::Rc::new(scene),
+            })
+        }
+
+        /// The nearest surface along a ray, for picking. `ray` holds origin xyz and direction xyz.
+        /// Returns `[t, px, py, pz, nx, ny, nz, material]` (the normal faces the ray), or an empty
+        /// array on a miss. Brute force over static triangles and spheres; instanced prototypes
+        /// are not pickable yet.
+        pub fn raycast(&self, ray: Vec<f32>) -> Result<Vec<f32>, JsError> {
+            if ray.len() != 6 || ray.iter().any(|x| !x.is_finite()) {
+                return Err(JsError::new(
+                    "raycast needs 6 finite numbers: origin xyz, direction xyz",
+                ));
+            }
+            let o = [ray[0], ray[1], ray[2]];
+            let d = [ray[3], ray[4], ray[5]];
+            Ok(
+                match glint_core::intersect::closest_hit(&self.scene, o, d) {
+                    Some(h) => vec![
+                        h.t,
+                        h.point[0],
+                        h.point[1],
+                        h.point[2],
+                        h.normal[0],
+                        h.normal[1],
+                        h.normal[2],
+                        h.material as f32,
+                    ],
+                    None => Vec::new(),
+                },
+            )
+        }
     }
 
     /// Parse glTF JSON and its resources once; layout as in `GlintWeb.createGltf`.
@@ -677,6 +734,26 @@ mod web {
                 ));
             }
             self.renderer.set_camera(&self.ctx, c);
+            Ok(())
+        }
+
+        /// Thin lens for depth of field: `radius` is the aperture radius in scene units (0 is a
+        /// pinhole, everything in focus) and `focus` the focus distance from the eye (0 focuses
+        /// on the camera target). Restarts accumulation.
+        #[wasm_bindgen(js_name = setLens)]
+        pub fn set_lens(&mut self, radius: f32, focus: f32) -> Result<(), JsError> {
+            if !(radius.is_finite() && radius >= 0.0 && focus.is_finite() && focus >= 0.0) {
+                return Err(JsError::new(
+                    "lens radius and focus must be finite and non-negative",
+                ));
+            }
+            self.renderer.set_lens(
+                &self.ctx,
+                glint_core::Lens {
+                    radius,
+                    focus_dist: focus,
+                },
+            );
             Ok(())
         }
 

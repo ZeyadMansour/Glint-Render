@@ -161,12 +161,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         (f32(px) + jx) / f32(params.width) * 2.0 - 1.0,
         1.0 - (f32(py) + jy) / f32(params.height) * 2.0,
     );
-    var dir = normalize(
-        camera.forward
-        + camera.right * (ndc.x * camera.aspect * camera.tan_half_fov)
-        + camera.up * (ndc.y * camera.tan_half_fov),
-    );
-    var org = camera.origin;
+    // The lens sample is drawn only with a lens, so pinhole renders keep their random sequence.
+    var lens = vec2<f32>(0.5, 0.5);
+    if (camera.lens_radius > 0.0) {
+        lens = vec2<f32>(rng_next(&rng), rng_next(&rng));
+    }
+    let cam = camera_ray(camera, ndc, lens);
+    var dir = cam.dir;
+    var org = cam.org;
 
     let nee_on = (params.flags & FLAG_NEE) != 0u;
     let env_map = (params.flags & FLAG_ENVMAP) != 0u;

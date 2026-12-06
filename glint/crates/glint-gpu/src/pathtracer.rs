@@ -10,7 +10,7 @@
 //! optional present pass reads it (ground truth is never modified).
 
 use glint_core::{
-    Camera, CameraUniforms, FrameUniforms, PathParams, RenderSettings, Scene,
+    Camera, CameraUniforms, FrameUniforms, Lens, PathParams, RenderSettings, Scene,
     settings::{DEFAULT_MAX_BOUNCES, DEFAULT_RR_START_BOUNCE, DEFAULT_TILE_SIZE_PX},
 };
 use wgpu::util::DeviceExt;
@@ -209,6 +209,8 @@ pub struct PathTracer {
     wavefront: Option<crate::wavefront::Wavefront>,
     /// Camera currently uploaded (shared by the megakernel and wavefront bind groups).
     camera: Camera,
+    /// Thin lens in use (radius 0 is a pinhole).
+    lens: Lens,
     camera_buf: wgpu::Buffer,
 }
 
@@ -419,7 +421,7 @@ impl PathTracer {
         let gpu = scene.to_gpu();
         let camera: CameraUniforms = scene
             .camera
-            .uniforms(settings.width as f32 / settings.height as f32);
+            .uniforms_with_lens(settings.width as f32 / settings.height as f32, scene.lens);
         let camera_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera"),
             contents: bytemuck::bytes_of(&camera),
@@ -881,6 +883,7 @@ impl PathTracer {
             present_params,
             wavefront,
             camera: scene.camera,
+            lens: scene.lens,
             camera_buf,
         })
     }
@@ -965,14 +968,30 @@ impl PathTracer {
 
     /// Move the camera and restart accumulation. The aspect ratio stays the image's.
     pub fn set_camera(&mut self, ctx: &GpuContext, camera: Camera) {
+        self.camera = camera;
+        self.write_camera(ctx);
+        self.reset();
+    }
+
+    /// Set the thin lens (depth of field) and restart accumulation. A radius of 0 is a pinhole.
+    pub fn set_lens(&mut self, ctx: &GpuContext, lens: Lens) {
+        self.lens = lens;
+        self.write_camera(ctx);
+        self.reset();
+    }
+
+    /// Current thin lens.
+    pub fn lens(&self) -> Lens {
+        self.lens
+    }
+
+    fn write_camera(&self, ctx: &GpuContext) {
         let aspect = self.settings.width as f32 / self.settings.height as f32;
         ctx.queue.write_buffer(
             &self.camera_buf,
             0,
-            bytemuck::bytes_of(&camera.uniforms(aspect)),
+            bytemuck::bytes_of(&self.camera.uniforms_with_lens(aspect, self.lens)),
         );
-        self.camera = camera;
-        self.reset();
     }
 
     /// Change the bounce limit and restart accumulation.

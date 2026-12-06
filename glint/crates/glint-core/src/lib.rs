@@ -28,5 +28,5 @@ pub use gpu_types::{
     CameraUniforms, FrameUniforms, GpuBvhNode, GpuEmitter, GpuMaterial, GpuTriangle, HashParams,
     PathParams,
 };
-pub use scene::{Camera, GpuScene, Material, Scene, Sphere, Triangle};
+pub use scene::{Camera, GpuScene, Lens, Material, Scene, Sphere, Triangle};
 pub use settings::RenderSettings;

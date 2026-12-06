@@ -62,12 +62,12 @@ pub struct CameraUniforms {
     pub aspect: f32,
     /// Unit vector to the top of the image.
     pub up: [f32; 3],
-    /// Padding.
-    pub _p0: u32,
+    /// Thin-lens aperture radius (0: pinhole). WGSL twin: `lens_radius`.
+    pub lens_radius: f32,
     /// Unit viewing direction.
     pub forward: [f32; 3],
-    /// Padding.
-    pub _p1: u32,
+    /// Distance to the focal plane along the view direction. WGSL twin: `focus_dist`.
+    pub focus_dist: f32,
 }
 
 /// Path tracer parameters for one tile dispatch. WGSL twin: `PathParams`.
