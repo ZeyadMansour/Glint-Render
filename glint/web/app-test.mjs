@@ -91,6 +91,9 @@ try {
   await context.setOffline(true);
   const offlineOk = await page.evaluate(async () => (await fetch('/app.html', { cache: 'no-store' })).ok).catch(() => false);
   check(offlineOk, 'app shell loads offline');
+  // Open the app offline the way the home-screen icon does (start_url '/').
+  await page.goto(url.replace('/app.html', '/')).catch(() => {});
+  check((await page.title()) === 'Glint Render', `app opens offline from the home-screen URL (title "${await page.title()}")`);
   await context.setOffline(false);
 
   check(errors.length === 0, `no page errors (${errors.length})${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`);

@@ -2,7 +2,7 @@
   "name": "Glint Render",
   "short_name": "Glint",
   "description": "Physically based path tracing in your browser. Light a scene with an HDR map, render until it is clean, export PNG or EXR.",
-  "start_url": "/app.html",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",

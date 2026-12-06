@@ -2,7 +2,10 @@
 // Pages come from the network when possible (so updates arrive); other same-origin files
 // (scripts, WebAssembly, environment maps, models) are served from the cache first.
 // Bump CACHE when the cached set changes.
-const CACHE = 'glint-render-v1';
+const CACHE = 'glint-render-v2';
+// The last page that loaded, kept under one key so the app opens offline whatever URL it was
+// opened at (hosts such as Cloudflare Pages redirect /app.html to /app).
+const SHELL = '/__glint_shell';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -27,10 +30,15 @@ self.addEventListener('fetch', (event) => {
       if (req.mode === 'navigate') {
         try {
           const res = await fetch(req);
-          if (res.ok) cache.put(req, res.clone());
+          if (res.ok) {
+            // Store a plain copy: a response that followed a redirect cannot answer a navigation.
+            const copy = async () => new Response(await res.clone().blob(), { status: 200, headers: res.headers });
+            cache.put(req, await copy());
+            cache.put(SHELL, await copy());
+          }
           return res;
         } catch {
-          return (await cache.match(req)) ?? (await cache.match('/app.html')) ?? Response.error();
+          return (await cache.match(req)) ?? (await cache.match(SHELL)) ?? Response.error();
         }
       }
       const hit = await cache.match(req);

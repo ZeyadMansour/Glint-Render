@@ -13,6 +13,12 @@
 * CI green again (native and web): Rust 1.100 clippy fixes, asset script path, and a Vulkan
   driver for Chromium in the web job. Device-loss recovery reports an error after 5 minutes
   without a new device. See `docs/reports/M7.md`.
+* Browser API: HDR environment maps (`setEnvironmentMap`, `setSky`), stop at a noise target
+  (`targetNoise`, `noiseEstimate`), spectral mode (`spectral: true`).
+* Glint Render, the installable web app (`web/app.html`): scenes, HDR / sky lighting, render
+  until clean, PNG / EXR export, works offline after the first visit, installs on iPhone.
+  Live at https://glint-render.pages.dev (Cloudflare Pages). CI deploys it from a fast site
+  build on pushes to the Glint branch or main; the browser tests run in parallel.
 
 ## M6 — Caustics research (2026-12-04)
 
