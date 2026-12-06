@@ -1,0 +1,101 @@
+// Browser test of the Glint Render app (app.html): install metadata, the service worker, the
+// default render, lights, the render-until-clean stop, the export downloads and error handling.
+// Serves web/dist and drives the page like a visitor. Usage: npm run build && node app-test.mjs
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import { createRequire } from 'node:module';
+
+const { chromium } = await import('playwright').catch(() => createRequire(import.meta.url)('playwright'));
+
+const DIST = new URL('./dist/', import.meta.url).pathname;
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.hdr': 'application/octet-stream', '.glb': 'model/gltf-binary', '.png': 'image/png' };
+
+const server = createServer(async (req, res) => {
+  const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
+  try {
+    const file = join(DIST, path === '/' ? 'app.html' : path);
+    const body = await readFile(file);
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+    res.end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+}).listen(0);
+const url = `http://127.0.0.1:${server.address().port}/app.html`;
+
+const browser = await chromium.launch({
+  args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPUService', '--use-angle=vulkan', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+});
+let failed = false;
+const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) failed = true; };
+
+try {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+
+  await page.goto(url);
+  const manifest = await page.evaluate(async () => (await fetch('/manifest.webmanifest')).json());
+  check(manifest.display === 'standalone' && manifest.icons.some((i) => i.sizes === '512x512'), 'manifest is installable (standalone, 512px icon)');
+  check(await page.evaluate(() => !!document.querySelector('link[rel="apple-touch-icon"]')), 'apple touch icon linked for iPhone');
+
+  // Default scene and light render, then reach the noise target.
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Ready'), null, { timeout: 240000 });
+  check(true, 'app starts and loads the default scene');
+
+  // Render until clean: a loose target so the test stays short on the software GPU.
+  await page.evaluate(() => {
+    const n = document.getElementById('noise');
+    n.value = '8';
+    n.dispatchEvent(new Event('input'));
+    n.dispatchEvent(new Event('change'));
+    document.getElementById('start').click();
+  });
+  await page.waitForFunction(() => /Clean|Done|Time limit/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  const done = await page.evaluate(() => document.getElementById('status').textContent);
+  check(/Clean/.test(done), `render stops at the noise target: "${done}"`);
+  const pillNoise = await page.evaluate(() => document.getElementById('pillNoise').textContent);
+  check(/noise \d/.test(pillNoise), `noise pill shows an estimate (${pillNoise})`);
+
+  // Light switching: sky has its own sun control; plain grey hides the map controls.
+  await page.evaluate(() => document.querySelector('[data-env="sky"]').click());
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: sky'), null, { timeout: 240000 });
+  check(await page.evaluate(() => !document.getElementById('skyRow').hidden), 'sky shows the sun height control');
+  await page.evaluate(() => document.querySelector('[data-env="none"]').click());
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: plain'), null, { timeout: 240000 });
+  check(await page.evaluate(() => document.getElementById('skyRow').hidden), 'plain grey light hides the sun control');
+
+  // Exports download files.
+  for (const [id, name] of [['png', 'glint-render.png'], ['exr', 'glint-render.exr']]) {
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 240000 }),
+      page.evaluate((i) => document.getElementById(i).click(), id),
+    ]);
+    check(download.suggestedFilename() === name, `${id} export downloads ${name}`);
+  }
+
+  // Saved settings survive a reload.
+  await page.evaluate(() => { localStorage.setItem('glint-render', JSON.stringify({ ...JSON.parse(localStorage.getItem('glint-render') ?? '{}'), exposure: 1 })); });
+  await page.reload();
+  check(await page.evaluate(() => document.getElementById('exposure').value === '1'), 'settings are remembered on this device');
+
+  // Offline: after a visit the service worker serves the app shell.
+  await page.waitForFunction(() => navigator.serviceWorker.ready.then(() => true), null, { timeout: 60000 }).catch(() => {});
+  const swActive = await page.evaluate(async () => !!(await navigator.serviceWorker.ready).active);
+  check(swActive, 'service worker is active');
+  await context.setOffline(true);
+  const offlineOk = await page.evaluate(async () => (await fetch('/app.html', { cache: 'no-store' })).ok).catch(() => false);
+  check(offlineOk, 'app shell loads offline');
+  await context.setOffline(false);
+
+  check(errors.length === 0, `no page errors (${errors.length})${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`);
+} catch (e) {
+  check(false, e.message);
+} finally {
+  await browser.close();
+  server.close();
+}
+process.exit(failed ? 1 : 0);

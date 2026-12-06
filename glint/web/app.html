@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d0f13" />
+    <meta name="description" content="Glint Render: a physically based path tracer that runs in your browser. Light a scene with an HDR map, render until it is clean, export PNG or EXR." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Glint" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icons/icon-192.png" type="image/png" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+    <title>Glint Render</title>
+    <style>
+      :root { color-scheme: dark; --bg: #0d0f13; --panel: #14171d; --panel2: #1b1f27; --line: #252b36; --fg: #e8eaf0; --muted: #8b92a3; --accent: #ffb454; --ok: #7bd389; --err: #ff6b6b; }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+        padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+      .app { max-width: 1100px; margin: 0 auto; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); padding-block: 12px 24px; }
+      @media (min-width: 900px) { .app { grid-template-columns: minmax(0, 1fr) 340px; } }
+      header { display: flex; align-items: center; justify-content: space-between; gap: 12px; grid-column: 1 / -1; }
+      h1 { margin: 0; font-size: 1.15rem; font-weight: 650; letter-spacing: .01em; } h1 b { color: var(--accent); font-weight: 650; }
+      header p { margin: 0; color: var(--muted); font-size: 13px; }
+      .hdr-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+      .stage { min-width: 0; display: grid; gap: 8px; align-content: start; }
+      .frame { position: relative; background: #000; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); }
+      canvas { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; touch-action: none; }
+      .overlay { position: absolute; left: 10px; bottom: 10px; right: 10px; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; }
+      .pill { background: rgba(13, 15, 19, .72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid #2a3040; border-radius: 999px; padding: 4px 10px; font-size: 12px; color: var(--fg); font-variant-numeric: tabular-nums; }
+      .pill.ok { color: var(--ok); } .pill.err { color: var(--err); }
+      #status { min-height: 1.45em; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+      #status.err { color: var(--err); }
+      #banner { background: #2a1517; border: 1px solid #5a2328; border-radius: 10px; padding: 12px 14px; color: #ffd5d5; }
+      #banner[hidden], #install[hidden], #ios[hidden], [hidden] { display: none !important; }
+      #ios { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--muted); font-size: 13px; }
+      #drop { border: 1px dashed #343b49; border-radius: 10px; padding: 12px; text-align: center; color: var(--muted); font-size: 13px; }
+      #drop.over { border-color: var(--accent); color: var(--fg); }
+      aside { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 16px; align-content: start; min-width: 0; }
+      section { display: grid; gap: 8px; }
+      h2 { margin: 0; font-size: .72rem; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); font-weight: 650; }
+      .chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; }
+      .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
+      button, select, input[type=file] { font: inherit; color: var(--fg); background: var(--panel2); border: 1px solid #2c3341; border-radius: 8px; padding: 9px 10px; min-height: 44px; cursor: pointer; }
+      button { touch-action: manipulation; }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: #241d12; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #1a1205; font-weight: 650; }
+      button.primary:hover:not(:disabled) { filter: brightness(1.06); }
+      button:disabled { opacity: .45; cursor: default; }
+      button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+      label > span { display: flex; justify-content: space-between; }
+      output { color: var(--fg); font-variant-numeric: tabular-nums; }
+      input[type=range] { width: 100%; accent-color: var(--accent); }
+      input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
+      .check { display: flex; align-items: center; gap: 10px; color: var(--fg); min-height: 36px; }
+      select { width: 100%; }
+      input[type=file] { width: 100%; font-size: 13px; }
+      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .muted { color: var(--muted); font-size: 12px; }
+      footer { grid-column: 1 / -1; color: var(--muted); font-size: 12px; text-align: center; }
+      footer a { color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header>
+        <div>
+          <h1><b>Glint</b> Render</h1>
+          <p>Path tracing in your browser. Light it, render it until it is clean, export it.</p>
+        </div>
+        <div class="hdr-actions">
+          <button id="install" class="primary" hidden>Install app</button>
+        </div>
+      </header>
+
+      <div id="banner" role="alert" hidden></div>
+      <div id="ios" hidden>To install on iPhone: tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>
+
+      <div class="stage">
+        <div class="frame">
+          <canvas id="view" width="640" height="480" aria-label="Rendered image"></canvas>
+          <div class="overlay">
+            <span class="pill" id="pillSamples">0 spp</span>
+            <span class="pill" id="pillNoise">noise —</span>
+          </div>
+        </div>
+        <div id="status" role="status">Starting…</div>
+        <div id="drop">Drop a .glb or .gltf (with its .bin and textures) here, or use <b>Your model</b> on the right.</div>
+      </div>
+
+      <aside>
+        <section>
+          <h2>Scene</h2>
+          <div class="chips" id="scenes"></div>
+          <label class="check"><input id="modelFile" type="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg" multiple hidden /><button id="pickModel" type="button">Your model…</button></label>
+        </section>
+
+        <section>
+          <h2>Light</h2>
+          <div class="chips" id="envs"></div>
+          <label><span>Intensity <output id="intensityOut">1.0</output></span><input id="intensity" type="range" min="0.2" max="3" step="0.05" value="1" /></label>
+          <label><span>Rotation <output id="rotationOut">0°</output></span><input id="rotation" type="range" min="0" max="360" step="5" value="0" /></label>
+          <label id="skyRow" hidden><span>Sun height <output id="elevOut">35°</output></span><input id="elevation" type="range" min="5" max="80" step="1" value="35" /></label>
+        </section>
+
+        <section>
+          <h2>Render</h2>
+          <label>Stop when
+            <select id="stopMode">
+              <option value="noise">Clean enough (noise target)</option>
+              <option value="samples">A fixed number of samples</option>
+            </select></label>
+          <label id="noiseRow"><span>Noise target <output id="noiseOut">2%</output></span><input id="noise" type="range" min="0.5" max="6" step="0.5" value="2" /></label>
+          <label id="samplesRow" hidden><span>Samples <output id="samplesOut">256</output></span><input id="samples" type="range" min="16" max="2048" step="16" value="256" /></label>
+          <label>Time limit
+            <select id="timeLimit">
+              <option value="60000">1 minute</option>
+              <option value="300000" selected>5 minutes</option>
+              <option value="900000">15 minutes</option>
+            </select></label>
+          <div class="row">
+            <button id="start" class="primary">Render</button>
+            <button id="stop" disabled>Stop</button>
+          </div>
+          <label>Quality
+            <select id="quality"><option value="full">Full light transport</option><option value="preview">Preview (2 bounces)</option></select></label>
+          <label class="check"><input id="caustics" type="checkbox" /> Glass caustics (manifold sampling)</label>
+          <label class="check"><input id="spectral" type="checkbox" /> Spectral (glass dispersion, grey scenes)</label>
+          <label>Denoise for export
+            <select id="denoise"><option value="off">Off</option><option value="fast">Fast</option><option value="neural">Neural (best)</option></select></label>
+          <label><span>Exposure <output id="expOut">0.0</output></span><input id="exposure" type="range" min="-4" max="4" step="0.1" value="0" /></label>
+        </section>
+
+        <section>
+          <h2>Export</h2>
+          <div class="row">
+            <button id="png">PNG</button>
+            <button id="exr">EXR</button>
+          </div>
+          <button id="png16">16-bit PNG</button>
+          <p class="muted">PNG is display-ready. EXR keeps the full light for grading.</p>
+        </section>
+      </aside>
+
+      <footer>
+        <span id="caps"></span> · <a href="docs/guide/quickstart.html">Use Glint on your site</a>
+      </footer>
+    </div>
+    <script type="module" src="/src/app.ts"></script>
+  </body>
+</html>

@@ -481,11 +481,11 @@ export class Glint {
   }
 
   /**
-   * Change quality, caustics or denoise after creation. These choose which GPU program runs, so
+   * Change quality, caustics, denoise or spectral transport after creation. These choose which GPU program runs, so
    * the renderer is rebuilt (about a second); scene, camera and settings are kept and accumulation
    * restarts.
    */
-  async reconfigure(patch: Pick<GlintOptions, 'quality' | 'caustics' | 'denoise'>): Promise<void> {
+  async reconfigure(patch: Pick<GlintOptions, 'quality' | 'caustics' | 'denoise' | 'spectral'>): Promise<void> {
     this.assertLive();
     this.opts = { ...this.opts, ...patch, mode: undefined, preview: undefined };
     await this.replaceSource(this.source, true);

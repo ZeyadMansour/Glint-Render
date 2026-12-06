@@ -16,7 +16,8 @@
     "test:gallery": "node gallery-test.mjs",
     "test:examples": "node examples-test.mjs",
     "test:adapters": "node api-test.mjs adapters-test",
-    "build:lib": "tsc --noEmit && vite build -c vite.lib.config.ts && node scripts/lib-dts.mjs"
+    "build:lib": "tsc --noEmit && vite build -c vite.lib.config.ts && node scripts/lib-dts.mjs",
+    "test:app": "node app-test.mjs"
   },
   "devDependencies": {
     "@babylonjs/core": "^7.40.0",
