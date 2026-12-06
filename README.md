@@ -1,6 +1,5 @@
-# GENESIS-4
-AI Agentic Mobile App
+# Glint Render
 
-## Glint
+A browser-native WebGPU path tracer (Rust + WGSL + TypeScript).
 
-`glint/` contains **Glint**, a browser-native WebGPU path tracer (Rust + WGSL + TypeScript). See [`glint/README.md`](glint/README.md).
+See [`glint/README.md`](glint/README.md) for the engine, the web API, and how to build and test it.
