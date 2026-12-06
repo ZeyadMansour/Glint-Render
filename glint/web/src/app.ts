@@ -431,6 +431,8 @@ let heatTimer = 0;
 let heatBusy = false;
 let heatSnap: NoiseSnapshot | null = null;
 let markKey = '';
+/** The softbox being dragged, or -1. Marker buttons are not rebuilt during a drag (the release needs its button). */
+let dragIndex = -1;
 
 /** The camera as a basis: eye, forward, right and up, and tan(half the vertical field of view). */
 interface Basis { eye: V3; target: V3; f: V3; r: V3; u: V3; tanH: number }
@@ -484,9 +486,10 @@ function toSoftbox(b: BoxSetting): Softbox {
   return { center: b.center, facing: b.facing, width: b.size, height: b.size, color: kelvinToRgb(b.kelvin), intensity: b.power };
 }
 function queueLights() {
+  // Save now, so a reload or a test sees the change; the rebuild itself waits its turn.
+  saveSettings(s);
   lightsQueue = lightsQueue.then(async () => {
     if (!glint) return;
-    saveSettings(s);
     await glint.setSoftboxes(s.boxes.map(toSoftbox));
   }).catch(fail);
 }
@@ -583,6 +586,7 @@ function sliderRow(label: string, min: number, max: number, step: number, value:
 
 // Marker overlay: one button per softbox, placed where the light sits in the picture.
 function syncMarks(force = false) {
+  if (dragIndex >= 0 && !force) return;
   const b = basis();
   const d = drawnRect();
   const key = JSON.stringify([b?.eye, b?.f, b?.tanH, d, canvas.width, canvas.height, s.boxes, selectedBox]);
@@ -600,6 +604,7 @@ function syncMarks(force = false) {
     m.className = `mark-box${i === selectedBox ? ' sel' : ''}`;
     m.style.left = `${p.x * 100}%`;
     m.style.top = `${p.y * 100}%`;
+    m.dataset.index = String(i);
     m.setAttribute('aria-label', `Softbox ${i + 1}. Drag to move.`);
     m.onpointerdown = (e) => startBoxDrag(i, e);
     layer.append(m);
@@ -614,6 +619,7 @@ function startBoxDrag(i: number, e: PointerEvent) {
   e.preventDefault();
   e.stopPropagation();
   selectedBox = i;
+  dragIndex = i;
   renderBoxes();
   const move = (ev: PointerEvent) => {
     const b = basis();
@@ -625,12 +631,19 @@ function startBoxDrag(i: number, e: PointerEvent) {
     const t = dot3(sub3(s.boxes[i].center, b.eye), b.f) / facing;
     if (t <= 0) return;
     s.boxes[i].center = add3(b.eye, mul3(dir, t));
-    syncMarks(true);
+    // Move the dragged marker in place; the rest of the layer is rebuilt on release.
+    const el = document.querySelector<HTMLElement>(`#marks .mark-box[data-index="${i}"]`);
+    const q = projectToImage(s.boxes[i].center, b);
+    if (el && q) {
+      el.style.left = `${q.x * 100}%`;
+      el.style.top = `${q.y * 100}%`;
+    }
   };
   const up = () => {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
     window.removeEventListener('pointercancel', up);
+    dragIndex = -1;
     renderBoxes();
     syncMarks(true);
     queueLights();
