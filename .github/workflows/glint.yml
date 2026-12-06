@@ -150,10 +150,19 @@ jobs:
         with:
           name: web-dist
           path: web-dist
+      - name: Create the Pages project (once; ignored if it exists)
+        if: steps.cf.outputs.enabled == 'true'
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages project create glint-render --production-branch=main
       - name: Deploy to Cloudflare Pages
         if: steps.cf.outputs.enabled == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy web-dist/dist --project-name=glint-render --branch=${{ github.ref_name }} --commit-dirty=true
+          # Production deploys go to the main address (glint-render.pages.dev) from any branch that passes CI.
+          command: pages deploy web-dist/dist --project-name=glint-render --branch=main --commit-dirty=true
