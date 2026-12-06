@@ -132,16 +132,23 @@ jobs:
   # secrets are set, so forks and unconfigured repos stay green.
   deploy:
     needs: web
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/claude/glint-project-brief-oxvi82' || github.ref == 'refs/heads/main') && secrets.CLOUDFLARE_API_TOKEN != ''
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/claude/glint-project-brief-oxvi82' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
+      - name: Check Cloudflare secret
+        id: cf
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: echo "enabled=$([ -n "$TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
+        if: steps.cf.outputs.enabled == 'true'
         with:
           name: web-dist
           path: web-dist
       - name: Deploy to Cloudflare Pages
+        if: steps.cf.outputs.enabled == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
