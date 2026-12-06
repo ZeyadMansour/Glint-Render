@@ -1,0 +1,317 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "glint make_demo_models.py"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1,
+    2,
+    3
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0
+  },
+  {
+   "mesh": 1
+  },
+  {
+   "mesh": 2
+  },
+  {
+   "mesh": 3
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1
+     },
+     "indices": 2,
+     "material": 0
+    }
+   ]
+  },
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 3,
+      "NORMAL": 4
+     },
+     "indices": 5,
+     "material": 1
+    }
+   ]
+  },
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 6,
+      "NORMAL": 7
+     },
+     "indices": 8,
+     "material": 2
+    }
+   ]
+  },
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 9,
+      "NORMAL": 10
+     },
+     "indices": 11,
+     "material": 3
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "floor",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.8,
+     0.8,
+     1
+    ],
+    "metallicFactor": 0,
+    "roughnessFactor": 0.9
+   }
+  },
+  {
+   "name": "red",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.1,
+     0.08,
+     1
+    ],
+    "metallicFactor": 0,
+    "roughnessFactor": 0.8
+   }
+  },
+  {
+   "name": "gold",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     0.77,
+     0.34,
+     1
+    ],
+    "metallicFactor": 1,
+    "roughnessFactor": 0.25
+   }
+  },
+  {
+   "name": "blue",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.1,
+     0.25,
+     0.8,
+     1
+    ],
+    "metallicFactor": 0,
+    "roughnessFactor": 0.15
+   }
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -3,
+    -0.1,
+    -3
+   ],
+   "max": [
+    3,
+    0.0,
+    3
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5125,
+   "count": 36,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -1.3,
+    0.0,
+    -0.2
+   ],
+   "max": [
+    -0.5,
+    0.8,
+    0.6000000000000001
+   ]
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5125,
+   "count": 36,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -0.19999999999999998,
+    0.0,
+    -0.7
+   ],
+   "max": [
+    0.4,
+    0.6,
+    -0.10000000000000003
+   ]
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5125,
+   "count": 36,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 9,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    0.65,
+    0.0,
+    0.15000000000000002
+   ],
+   "max": [
+    1.15,
+    0.5,
+    0.65
+   ]
+  },
+  {
+   "bufferView": 10,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 11,
+   "componentType": 5125,
+   "count": 36,
+   "type": "SCALAR"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 288,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 576,
+   "byteLength": 144
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 720,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1008,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1296,
+   "byteLength": 144
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1440,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1728,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2016,
+   "byteLength": 144
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2160,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2448,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2736,
+   "byteLength": 144
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "blocks.bin",
+   "byteLength": 2880
+  }
+ ]
+}

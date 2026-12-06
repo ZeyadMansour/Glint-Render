@@ -1,0 +1,10 @@
+/target
+/web/node_modules
+/web/dist
+/web/src/pkg
+/out
+*.png
+!tests/golden/**/*.png
+!docs/**/*.png
+tests/assets/*
+web/dist-lib/

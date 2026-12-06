@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/glint-core",
+    "crates/glint-gpu",
+    "crates/glint-shaders",
+    "crates/glint-spectral",
+    "crates/glint-denoise",
+    "crates/glint-io",
+    "crates/glint-web",
+    "crates/glint-cli",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ZeyadMansour/GENESIS-4"
+
+[workspace.dependencies]
+glint-core = { path = "crates/glint-core" }
+glint-gpu = { path = "crates/glint-gpu" }
+glint-shaders = { path = "crates/glint-shaders" }
+glint-spectral = { path = "crates/glint-spectral" }
+glint-io = { path = "crates/glint-io" }
+
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "webgpu", "vulkan", "metal", "dx12"] }
+futures-channel = "0.3.34"
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+log = "0.4"
+thiserror = "2"
+pollster = "1.0"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = "0.3.107"
+js-sys = "0.3"
+console_error_panic_hook = "0.1.7"
+console_log = "1"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.release-wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+panic = "abort"

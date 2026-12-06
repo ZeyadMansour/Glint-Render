@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glint — WebGPU path tracer</title>
+    <style>
+      :root { color-scheme: dark; --bg: #0d0f13; --fg: #e6e8ee; --muted: #8a90a0; --accent: #ffb454; }
+      body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; }
+      main { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+      h1 { font-weight: 600; letter-spacing: .02em; margin: 0 0 4px; }
+      h1 span { color: var(--accent); }
+      .sub { color: var(--muted); margin: 0 0 16px; }
+      canvas { width: 100%; max-width: 640px; aspect-ratio: 1; margin: 0 auto; display: block; background: #000; border-radius: 6px; }
+      .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+      button { background: #1b1f27; color: var(--fg); border: 1px solid #2b313d; border-radius: 4px; padding: 6px 12px; cursor: pointer; }
+      button:hover { border-color: var(--accent); }
+      #status { color: var(--muted); font-variant-numeric: tabular-nums; }
+      pre { background: #12151b; border: 1px solid #1f2430; border-radius: 6px; padding: 12px; overflow-x: auto; font-size: 12px; }
+      .err { color: #ff6b6b; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1><span>Glint</span> — M1 path tracer</h1>
+      <p class="sub">Cornell box path traced progressively on the GPU (BVH, diffuse, Russian roulette), plus a bit-exact GPU/CPU self-test.</p>
+      <canvas id="view" width="384" height="384"></canvas>
+      <div class="bar">
+        <button id="selftest">Run self-test</button>
+        <button id="reset">Reset accumulation</button>
+        <button id="lose">Simulate device loss</button>
+        <span id="status">initialising…</span>
+      </div>
+      <pre id="log"></pre>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

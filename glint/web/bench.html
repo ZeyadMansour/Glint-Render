@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Glint Phone Benchmark</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* Plan: a quiet instrument panel. One accent (teal) marks the measured numbers; everything
+     else is neutral. Type: system UI for text, tabular digits for every figure. */
+  :root {
+    --bg: #f6f7f5; --fg: #17201d; --muted: #5d6b65; --line: #d7ded9; --panel: #ffffff;
+    --accent: #0f7b6c; --ok: #1d7a3a; --err: #b3261e;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1412; --fg: #e6ece9; --muted: #98a59f; --line: #2a3430; --panel: #161d1a;
+      --accent: #4fc4ad; --ok: #6fd08a; --err: #ff8a80; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1412; --fg: #e6ece9; --muted: #98a59f; --line: #2a3430; --panel: #161d1a;
+    --accent: #4fc4ad; --ok: #6fd08a; --err: #ff8a80; color-scheme: dark;
+  }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 16px;
+    max-width: 640px; margin-inline: auto;
+  }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; text-wrap: balance; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin: 12px 0; min-width: 0; }
+  button {
+    font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 10px 14px; min-height: 44px; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .status { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .err { color: var(--err); }
+  .ok { color: var(--ok); }
+  canvas { width: 100%; max-width: 256px; height: auto; aspect-ratio: 1 / 1; image-rendering: pixelated; background: #000; display: block; }
+  pre { white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, Menlo, monospace; color: var(--muted); margin: 0; }
+  @media (max-width: 400px) { th, td { padding: 6px 4px; font-size: 13px; } }
+</style>
+</head>
+<body>
+<h1>Glint phone benchmark</h1>
+<p>Renders the glass-and-water caustic scene on this device's GPU, in four modes. Tap <strong>Run</strong>, wait for all four rows, then tap <strong>Copy results</strong> and paste them back.</p>
+
+<div class="panel">
+  <div class="row">
+    <button id="run" class="primary">Run benchmark</button>
+    <button id="copy" disabled>Copy results</button>
+    <span id="status" class="status">Ready</span>
+  </div>
+</div>
+
+<div class="panel">
+  <canvas id="view" width="128" height="128" aria-label="Benchmark render"></canvas>
+</div>
+
+<div class="panel" style="overflow-x:auto">
+  <table>
+    <thead><tr><th>Mode</th><th>ms / sample</th><th>Mpx·spp/s</th><th>Runs</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="4" class="status">No results yet.</td></tr></tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <div class="status" id="device">Device: checking…</div>
+  <pre id="log"></pre>
+</div>
+
+<script type="module" src="./src/bench.ts"></script>
+</body>
+</html>

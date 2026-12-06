@@ -1,0 +1,128 @@
+# Glint CI: native (fmt, clippy, unit + GPU tests on Mesa lavapipe, CLI
+# self-test/render) and web (wasm32 clippy, WASM + Vite build, headless
+# Chromium WebGPU smoke test). Scoped to glint/ so the rest of the repo is
+# unaffected.
+name: glint
+
+on:
+  push:
+    paths: ["glint/**", ".github/workflows/glint.yml"]
+  pull_request:
+    paths: ["glint/**", ".github/workflows/glint.yml"]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: glint
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: glint
+      - name: Install Mesa lavapipe (software Vulkan)
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Fetch glTF sample assets
+        run: tests/scripts/fetch_assets.sh
+      - name: Tests (GPU and asset tests required)
+        env:
+          GLINT_REQUIRE_GPU: "1"
+          GLINT_REQUIRE_ASSETS: "1"
+          WGPU_BACKEND: vulkan
+        run: cargo test --workspace --locked
+      - name: License audit
+        run: python3 scripts/third_party.py --check
+      - name: CLI self-test and render
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          cargo run --release --locked -p glint-cli -- info
+          cargo run --release --locked -p glint-cli -- selftest
+          mkdir -p out && cargo run --release --locked -p glint-cli -- hello --out out/hello.png
+          cargo run --release --locked -p glint-cli -- render --scene cornell --width 128 --height 128 --spp 256 --out out/cornell.png --pfm out/cornell.pfm
+          cargo run --release --locked -p glint-cli -- compare out/cornell.pfm tests/golden/cornell_128_mitsuba_32768spp.pfm
+          cargo run --release --locked -p glint-cli -- render --gltf tests/assets/DamagedHelmet.glb --width 240 --height 240 --spp 32 --light 4 --tonemap aces --out out/helmet.png
+      - name: Perceptual regression gate (NVIDIA FLIP against the Mitsuba golden image)
+        working-directory: glint
+        run: |
+          python3 -m pip install --break-system-packages flip-evaluator numpy pillow
+          python3 tests/scripts/flip_compare.py out/cornell.pfm tests/golden/cornell_128_mitsuba_32768spp.pfm --max-mean 0.06
+      - name: Sponza (textured, 262k triangles, wavefront-free megakernel)
+        working-directory: glint
+        run: |
+          cargo run --release --locked -p glint-cli -- render --gltf tests/assets/Sponza/Sponza.gltf --width 160 --height 107 --spp 8 --sky --light 0 --tonemap agx --out out/sponza.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-renders
+          path: glint/out/*.png
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # Chromium's GPU process needs a Vulkan driver with surface support to present WebGPU
+      # canvases; without it compute works but the first canvas frame loses the device.
+      - name: Install Mesa lavapipe (software Vulkan for Chromium)
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: glint
+      - name: wasm-bindgen version from Cargo.lock
+        id: wb
+        run: echo "v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wb.outputs.v }},wasm-opt
+      - name: Clippy (wasm32)
+        run: cargo clippy -p glint-web -p glint-gpu -p glint-shaders --target wasm32-unknown-unknown --locked -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: glint/web/package-lock.json
+      - name: Build WASM + web
+        working-directory: glint/web
+        run: |
+          npm ci
+          npm run wasm:release
+          npm run build
+          npm run build:lib
+      - name: Browser smoke test (headless Chromium, WebGPU via SwiftShader)
+        working-directory: glint/web
+        run: |
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+          node smoke-test.mjs --screenshot smoke.png
+      - name: Public API, quickstart, gallery and adapter tests (headless Chromium)
+        working-directory: glint/web
+        run: |
+          node api-test.mjs
+          node examples-test.mjs
+          node gallery-test.mjs
+          node api-test.mjs adapters-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-dist
+          path: |
+            glint/web/dist
+            glint/web/dist-lib
+            glint/web/smoke.png

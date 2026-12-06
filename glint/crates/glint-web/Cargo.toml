@@ -1,0 +1,26 @@
+[package]
+name = "glint-web"
+description = "Glint WebAssembly bindings (wasm-bindgen)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+glint-core.workspace = true
+log.workspace = true
+glint-gpu.workspace = true
+glint-io.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement", "Window", "Document", "Performance"] }
+console_error_panic_hook.workspace = true
+console_log.workspace = true
+
+[lints]
+workspace = true

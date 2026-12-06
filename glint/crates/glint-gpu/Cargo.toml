@@ -1,0 +1,26 @@
+[package]
+name = "glint-gpu"
+description = "Glint: wgpu device management, capability detection, buffers and compute dispatch."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+glint-core.workspace = true
+glint-spectral.workspace = true
+glint-shaders.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+log.workspace = true
+thiserror.workspace = true
+futures-channel.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+glint-io.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

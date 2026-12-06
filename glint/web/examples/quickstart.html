@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glint quickstart</title>
+    <style>
+      body { margin: 0; font: 14px system-ui, sans-serif; background: #111; color: #eee; }
+      canvas { display: block; width: min(100%, 640px); margin: 16px auto; background: #000; }
+      p { text-align: center; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" width="640" height="480"></canvas>
+    <p id="status">Loading…</p>
+    <script type="module">
+      import { Glint, GlintError } from '../dist-lib/glint.js';
+
+      const canvas = document.getElementById('view');
+      const status = document.getElementById('status');
+      try {
+        const glint = await Glint.create(canvas, {
+          onProgress: ({ samples }) => (status.textContent = `${samples} samples per pixel`),
+        });
+        await glint.loadScene('../public/models/blocks.glb', { environment: 0.8 });
+        glint.camera.orbit({ yaw: 35, pitch: 20, distance: 4.5 });
+        glint.camera.controls(canvas); // drag to orbit, wheel to zoom
+        window.glint = glint; // for the example test
+      } catch (e) {
+        // Every Glint error has a stable `code` and a message that says what to do.
+        status.textContent = e instanceof GlintError ? `${e.code}: ${e.message}` : String(e);
+        throw e;
+      }
+    </script>
+  </body>
+</html>
