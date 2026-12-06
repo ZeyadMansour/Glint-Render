@@ -155,8 +155,10 @@ try {
   await page.mouse.down();
   await page.mouse.move(mk.x + mk.width / 2 + 40, mk.y + mk.height / 2 + 10, { steps: 4 });
   await page.mouse.up();
-  const boxAfter = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).boxes[0].center);
-  check(boxAfter.some((v, i) => Math.abs(v - boxBefore[i]) > 1e-3), 'dragging the softbox marker moves the light');
+  // The release saves the new position; allow for the renderer being busy with the last rebuild.
+  const moved = await page.waitForFunction((b) => JSON.parse(localStorage.getItem('glint-render')).boxes[0].center.some((v, i) => Math.abs(v - b[i]) > 1e-3), boxBefore, { timeout: 60000 }).then(() => true, () => false);
+  if (!moved) console.log('  under the marker:', await page.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return e ? `${e.tagName}#${e.id}.${e.className}` : 'none'; }, [mk.x + mk.width / 2, mk.y + mk.height / 2]));
+  check(moved, 'dragging the softbox marker moves the light');
 
   // Overlay: the exposure check paints a colour map of the frame.
   await page.evaluate(() => { const o = document.getElementById('overlay'); o.value = 'exposure'; o.dispatchEvent(new Event('change')); });
