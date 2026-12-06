@@ -3,152 +3,218 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0d0f13" />
+    <meta name="theme-color" content="#0B0D11" />
     <meta name="description" content="Glint Render: a physically based path tracer that runs in your browser. Light a scene with an HDR map, render until it is clean, export PNG or EXR." />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Glint" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="manifest.webmanifest" />
-    <link rel="icon" href="icons/icon-192.png" type="image/png" />
+    <link rel="icon" href="icons/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
     <title>Glint Render</title>
     <style>
-      :root { color-scheme: dark; --bg: #0d0f13; --panel: #14171d; --panel2: #1b1f27; --line: #252b36; --fg: #e8eaf0; --muted: #8b92a3; --accent: #ffb454; --ok: #7bd389; --err: #ff6b6b; }
+      /* Glint visual system: ink ground, cream light, and the two fringe colours.
+         Cyan = you are interacting (focus, selection). Orange = it is rendering (action, progress). */
+      :root {
+        color-scheme: dark;
+        --ink: #0B0D11; --panel: rgba(14, 15, 19, .8); --panel-solid: #0E0F13; --line: #232833; --line-hi: #343b4a;
+        --cream: #FEF7EC; --muted: #9a9aa4; --faint: #6c6f7a;
+        --cyan: #33B8CF; --orange: #DC843C; --err: #ff8070;
+        --sans: "Space Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+        --fringe: 2px;
+        --pad: 16px;
+        --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
+        --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px);
+      }
       * { box-sizing: border-box; }
-      html, body { height: 100%; }
-      body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-        padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
-        padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
-      .app { max-width: 1100px; margin: 0 auto; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); padding-block: 12px 24px; }
-      @media (min-width: 900px) { .app { grid-template-columns: minmax(0, 1fr) 340px; } }
-      header { display: flex; align-items: center; justify-content: space-between; gap: 12px; grid-column: 1 / -1; }
-      h1 { margin: 0; font-size: 1.15rem; font-weight: 650; letter-spacing: .01em; } h1 b { color: var(--accent); font-weight: 650; }
-      header p { margin: 0; color: var(--muted); font-size: 13px; }
-      .hdr-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-      .stage { min-width: 0; display: grid; gap: 8px; align-content: start; }
-      .frame { position: relative; background: #000; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); }
-      canvas { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; touch-action: none; }
-      .overlay { position: absolute; left: 10px; bottom: 10px; right: 10px; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; }
-      .pill { background: rgba(13, 15, 19, .72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid #2a3040; border-radius: 999px; padding: 4px 10px; font-size: 12px; color: var(--fg); font-variant-numeric: tabular-nums; }
-      .pill.ok { color: var(--ok); } .pill.err { color: var(--err); }
-      #status { min-height: 1.45em; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-      #status.err { color: var(--err); }
-      #banner { background: #2a1517; border: 1px solid #5a2328; border-radius: 10px; padding: 12px 14px; color: #ffd5d5; }
-      #banner[hidden], #install[hidden], #ios[hidden], [hidden] { display: none !important; }
-      #ios { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--muted); font-size: 13px; }
-      #drop { border: 1px dashed #343b49; border-radius: 10px; padding: 12px; text-align: center; color: var(--muted); font-size: 13px; }
-      #drop.over { border-color: var(--accent); color: var(--fg); }
-      aside { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 16px; align-content: start; min-width: 0; }
-      section { display: grid; gap: 8px; }
-      h2 { margin: 0; font-size: .72rem; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); font-weight: 650; }
-      .chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; }
-      .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
-      button, select, input[type=file] { font: inherit; color: var(--fg); background: var(--panel2); border: 1px solid #2c3341; border-radius: 8px; padding: 9px 10px; min-height: 44px; cursor: pointer; }
+      html, body { height: 100%; margin: 0; }
+      body { background: var(--ink); color: var(--cream); font: 15px/1.45 var(--sans); overflow: hidden; -webkit-text-size-adjust: 100%; }
+      [hidden] { display: none !important; }
+
+      /* The frame fills the screen; everything else floats over it. */
+      .stage { position: fixed; inset: 0; display: grid; place-items: center;
+        padding: calc(64px + var(--safe-t)) calc(var(--pad) + var(--safe-r)) calc(132px + var(--safe-b)) calc(var(--pad) + var(--safe-l));
+        background: radial-gradient(ellipse at 50% 45%, #14172080 0%, transparent 62%); }
+      canvas { display: block; width: 100%; height: 100%; object-fit: contain; touch-action: none; border-radius: 4px; outline: none; }
+
+      /* Mark: the g with its fringe. The fringe is the progress signal: wide while noisy, closed when clean. */
+      .brand { display: flex; align-items: center; gap: 10px; }
+      .mark { font: 600 34px/1 var(--sans); color: var(--cream); letter-spacing: -.02em; transition: text-shadow .35s ease;
+        text-shadow: calc(var(--fringe) * -1) 0 0 var(--cyan), var(--fringe) 0 0 var(--orange); user-select: none; }
+      .word { font: 600 22px/1 var(--sans); letter-spacing: -.01em; }
+      .tag, .eyebrow { font: 500 11px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--faint); }
+      .top { position: fixed; z-index: 5; left: calc(var(--pad) + var(--safe-l)); right: calc(var(--pad) + var(--safe-r)); top: calc(12px + var(--safe-t));
+        display: flex; align-items: center; justify-content: space-between; gap: 12px; pointer-events: none; }
+      .top > * { pointer-events: auto; }
+      .top-actions { display: flex; gap: 8px; }
+
+      /* Floating panels */
+      .panel { position: fixed; z-index: 4; top: calc(64px + var(--safe-t)); width: 296px; max-height: calc(100vh - 64px - 132px - var(--safe-t) - var(--safe-b));
+        overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 18px; align-content: start; padding: 16px;
+        background: var(--panel); border: 1px solid var(--line); border-radius: 14px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+      .panel.left { left: calc(var(--pad) + var(--safe-l)); } .panel.right { right: calc(var(--pad) + var(--safe-r)); }
+      @keyframes split-in { from { opacity: 0; transform: translateX(var(--from, -8px)); filter: drop-shadow(-3px 0 0 var(--cyan)) drop-shadow(3px 0 0 var(--orange)); } to { opacity: 1; transform: none; filter: none; } }
+      .panel { animation: split-in .15s ease-out both; } .panel.right { --from: 8px; }
+      @media (prefers-reduced-motion: reduce) { .panel { animation: none; } .mark { transition: none; } }
+      section { display: grid; gap: 10px; }
+      h2 { margin: 0; font: 500 11px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+      h2 b { color: var(--faint); font-weight: 500; margin-right: 8px; }
+      .chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+
+      /* Controls */
+      button, select, input[type=file] { font: 500 14px/1.2 var(--sans); color: var(--cream); background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 9px;
+        padding: 9px 10px; min-height: 44px; cursor: pointer; transition: border-color .12s, background .12s; }
       button { touch-action: manipulation; }
-      button:hover:not(:disabled) { border-color: var(--accent); }
-      button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: #241d12; }
-      button.primary { background: var(--accent); border-color: var(--accent); color: #1a1205; font-weight: 650; }
-      button.primary:hover:not(:disabled) { filter: brightness(1.06); }
-      button:disabled { opacity: .45; cursor: default; }
-      button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-      label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
-      label > span { display: flex; justify-content: space-between; }
-      output { color: var(--fg); font-variant-numeric: tabular-nums; }
-      input[type=range] { width: 100%; accent-color: var(--accent); }
-      input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
-      .check { display: flex; align-items: center; gap: 10px; color: var(--fg); min-height: 36px; }
-      select { width: 100%; }
-      input[type=file] { width: 100%; font-size: 13px; }
+      button:hover:not(:disabled), select:hover { border-color: var(--line-hi); }
+      button[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); background: rgba(51, 184, 207, .1); }
+      button.primary { background: var(--orange); border-color: var(--orange); color: #1a0e04; font-weight: 600; }
+      button.primary:hover:not(:disabled) { filter: brightness(1.08); border-color: var(--orange); }
+      button:disabled { opacity: .4; cursor: default; }
+      button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+      select { width: 100%; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position: calc(100% - 17px) 55%, calc(100% - 12px) 55%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 30px; }
+      label { display: grid; gap: 7px; color: var(--muted); font-size: 13px; }
+      label > span { display: flex; justify-content: space-between; align-items: baseline; }
+      output { color: var(--cream); font: 500 12px/1 var(--mono); }
+      input[type=range] { width: 100%; accent-color: var(--cyan); height: 28px; }
+      input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--cyan); }
+      .check { display: flex; align-items: center; gap: 10px; color: var(--cream); min-height: 32px; }
       .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-      .muted { color: var(--muted); font-size: 12px; }
-      footer { grid-column: 1 / -1; color: var(--muted); font-size: 12px; text-align: center; }
-      footer a { color: var(--muted); }
+      .muted { color: var(--faint); font-size: 12px; margin: 0; }
+      a { color: var(--muted); }
+      kbd { font: 500 11px/1 var(--mono); padding: 3px 6px; border: 1px solid var(--line-hi); border-radius: 5px; color: var(--muted); }
+      #drop { border: 1px dashed var(--line-hi); border-radius: 9px; padding: 10px; text-align: center; color: var(--faint); font-size: 12px; }
+      #drop.over { border-color: var(--cyan); color: var(--cream); }
+
+      /* Dock: the one place the render starts and its state is read */
+      .dock { position: fixed; z-index: 5; left: 50%; transform: translateX(-50%); bottom: calc(14px + var(--safe-b)); width: min(560px, calc(100vw - 24px - var(--safe-l) - var(--safe-r)));
+        display: grid; gap: 10px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+      .dock-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+      #status { min-height: 1.4em; color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #status.err { color: var(--err); white-space: normal; }
+      .pills { display: flex; gap: 6px; flex: none; }
+      .pill { font: 500 11px/1 var(--mono); padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .pill.ok { color: var(--cyan); border-color: rgba(51, 184, 207, .45); }
+      .dock-actions { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; align-items: center; }
+      .dock-actions .sheet-toggle { display: none; }
+      #banner { position: fixed; z-index: 6; left: 50%; transform: translateX(-50%); top: calc(64px + var(--safe-t)); width: min(520px, calc(100vw - 32px)); background: #2a1517; border: 1px solid #5a2328; border-radius: 12px; padding: 12px 14px; color: #ffd5d5; }
+      #ios { position: fixed; z-index: 6; left: 50%; transform: translateX(-50%); top: calc(60px + var(--safe-t)); width: min(520px, calc(100vw - 32px)); background: var(--panel-solid); border: 1px solid var(--line-hi); border-radius: 12px; padding: 10px 12px; color: var(--muted); font-size: 13px; }
+
+      /* Command palette */
+      #cmdk { position: fixed; z-index: 20; inset: 0; display: grid; align-items: start; justify-items: center; padding: calc(12vh + var(--safe-t)) 16px 16px; background: rgba(5, 6, 8, .6); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+      .cmd-box { width: min(560px, 100%); background: var(--panel-solid); border: 1px solid var(--line-hi); border-radius: 14px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+      #cmdq { width: 100%; font: 500 16px/1.3 var(--sans); color: var(--cream); background: transparent; border: 0; border-bottom: 1px solid var(--line); padding: 16px; outline: none; border-radius: 0; }
+      #cmdlist { list-style: none; margin: 0; padding: 6px; max-height: min(52vh, 420px); overflow-y: auto; }
+      #cmdlist li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 9px; cursor: pointer; font-size: 14px; }
+      #cmdlist li[aria-selected="true"] { background: rgba(51, 184, 207, .12); color: var(--cyan); }
+      #cmdlist li small { font: 500 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); flex: none; }
+      #cmdlist li.none { color: var(--faint); cursor: default; }
+
+      /* Narrow screens: panels become bottom sheets opened from the dock */
+      @media (max-width: 1000px) {
+        .stage { padding: calc(60px + var(--safe-t)) calc(8px + var(--safe-r)) calc(132px + var(--safe-b)) calc(8px + var(--safe-l)); }
+        .panel { display: none; left: 8px; right: 8px; top: auto; width: auto; bottom: calc(138px + var(--safe-b)); max-height: 44vh; }
+        .panel.left, .panel.right { left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); }
+        .panel.open { display: grid; }
+        /* One row: sheet · render/stop · sheet. Render and Stop share a cell; only one shows. */
+        .dock-actions { grid-template-columns: 1fr 1.6fr 1fr; }
+        .dock-actions .sheet-toggle { display: block; }
+        #start, #stop { grid-column: 2; }
+        #start:disabled, #stop:disabled { display: none; }
+        .hide-narrow { display: none; }
+      }
     </style>
   </head>
   <body>
-    <div class="app">
-      <header>
-        <div>
-          <h1><b>Glint</b> Render</h1>
-          <p>Path tracing in your browser. Light it, render it until it is clean, export it.</p>
-        </div>
-        <div class="hdr-actions">
-          <button id="install" class="primary" hidden>Install app</button>
-        </div>
-      </header>
+    <main class="stage"><canvas id="view" width="640" height="480" tabindex="0" aria-label="Rendered image. Drag to orbit, scroll or pinch to zoom."></canvas></main>
 
-      <div id="banner" role="alert" hidden></div>
-      <div id="ios" hidden>To install on iPhone: tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>
-
-      <div class="stage">
-        <div class="frame">
-          <canvas id="view" width="640" height="480" aria-label="Rendered image"></canvas>
-          <div class="overlay">
-            <span class="pill" id="pillSamples">0 spp</span>
-            <span class="pill" id="pillNoise">noise —</span>
-          </div>
-        </div>
-        <div id="status" role="status">Starting…</div>
-        <div id="drop">Drop a .glb or .gltf (with its .bin and textures) here, or use <b>Your model</b> on the right.</div>
+    <header class="top">
+      <div class="brand">
+        <span class="mark" id="mark" aria-hidden="true">g</span>
+        <span class="word" aria-label="Glint Render">glint</span>
+        <span class="tag">Render</span>
       </div>
+      <div class="top-actions">
+        <button id="install" class="primary" hidden>Install app</button>
+        <button id="palette" type="button" aria-label="Open command palette"><span class="hide-narrow">Commands </span><kbd>⌘K</kbd></button>
+      </div>
+    </header>
 
-      <aside>
-        <section>
-          <h2>Scene</h2>
-          <div class="chips" id="scenes"></div>
-          <label class="check"><input id="modelFile" type="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg" multiple hidden /><button id="pickModel" type="button">Your model…</button></label>
-        </section>
+    <div id="banner" role="alert" hidden></div>
+    <div id="ios" hidden>To install on iPhone: tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>
 
-        <section>
-          <h2>Light</h2>
-          <div class="chips" id="envs"></div>
-          <label><span>Intensity <output id="intensityOut">1.0</output></span><input id="intensity" type="range" min="0.2" max="3" step="0.05" value="1" /></label>
-          <label><span>Rotation <output id="rotationOut">0°</output></span><input id="rotation" type="range" min="0" max="360" step="5" value="0" /></label>
-          <label id="skyRow" hidden><span>Sun height <output id="elevOut">35°</output></span><input id="elevation" type="range" min="5" max="80" step="1" value="35" /></label>
-        </section>
+    <aside class="panel left" id="panelA" aria-label="Scene and light">
+      <section>
+        <h2><b>01</b>Scene</h2>
+        <div class="chips" id="scenes"></div>
+        <label class="check"><input id="modelFile" type="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg" multiple hidden /><button id="pickModel" type="button" style="width:100%">Your model…</button></label>
+        <div id="drop">or drop a .glb / .gltf here</div>
+      </section>
+      <section>
+        <h2><b>02</b>Light</h2>
+        <div class="chips" id="envs"></div>
+        <label><span>Intensity <output id="intensityOut">1.0</output></span><input id="intensity" type="range" min="0.2" max="3" step="0.05" value="1" /></label>
+        <label><span>Rotation <output id="rotationOut">0°</output></span><input id="rotation" type="range" min="0" max="360" step="5" value="0" /></label>
+        <label id="skyRow" hidden><span>Sun height <output id="elevOut">35°</output></span><input id="elevation" type="range" min="5" max="80" step="1" value="35" /></label>
+      </section>
+    </aside>
 
-        <section>
-          <h2>Render</h2>
-          <label>Stop when
-            <select id="stopMode">
-              <option value="noise">Clean enough (noise target)</option>
-              <option value="samples">A fixed number of samples</option>
-            </select></label>
-          <label id="noiseRow"><span>Noise target <output id="noiseOut">2%</output></span><input id="noise" type="range" min="0.5" max="6" step="0.5" value="2" /></label>
-          <label id="samplesRow" hidden><span>Samples <output id="samplesOut">256</output></span><input id="samples" type="range" min="16" max="2048" step="16" value="256" /></label>
-          <label>Time limit
-            <select id="timeLimit">
-              <option value="60000">1 minute</option>
-              <option value="300000" selected>5 minutes</option>
-              <option value="900000">15 minutes</option>
-            </select></label>
-          <div class="row">
-            <button id="start" class="primary">Render</button>
-            <button id="stop" disabled>Stop</button>
-          </div>
-          <label>Quality
-            <select id="quality"><option value="full">Full light transport</option><option value="preview">Preview (2 bounces)</option></select></label>
-          <label class="check"><input id="caustics" type="checkbox" /> Glass caustics (manifold sampling)</label>
-          <label class="check"><input id="spectral" type="checkbox" /> Spectral (glass dispersion, grey scenes)</label>
-          <label>Denoise for export
-            <select id="denoise"><option value="off">Off</option><option value="fast">Fast</option><option value="neural">Neural (best)</option></select></label>
-          <label><span>Exposure <output id="expOut">0.0</output></span><input id="exposure" type="range" min="-4" max="4" step="0.1" value="0" /></label>
-        </section>
+    <aside class="panel right" id="panelB" aria-label="Render and export">
+      <section>
+        <h2><b>03</b>Render</h2>
+        <label>Stop when
+          <select id="stopMode">
+            <option value="noise">Clean enough (noise target)</option>
+            <option value="samples">A fixed number of samples</option>
+          </select></label>
+        <label id="noiseRow"><span>Noise target <output id="noiseOut">2%</output></span><input id="noise" type="range" min="0.5" max="6" step="0.5" value="2" /></label>
+        <label id="samplesRow" hidden><span>Samples <output id="samplesOut">256</output></span><input id="samples" type="range" min="16" max="2048" step="16" value="256" /></label>
+        <label>Time limit
+          <select id="timeLimit">
+            <option value="60000">1 minute</option>
+            <option value="300000" selected>5 minutes</option>
+            <option value="900000">15 minutes</option>
+          </select></label>
+        <label>Quality
+          <select id="quality"><option value="full">Full light transport</option><option value="preview">Preview (2 bounces)</option></select></label>
+        <label class="check"><input id="caustics" type="checkbox" /> Glass caustics (manifold sampling)</label>
+        <label class="check"><input id="spectral" type="checkbox" /> Spectral (glass dispersion, grey scenes)</label>
+        <label>Denoise for export
+          <select id="denoise"><option value="off">Off</option><option value="fast">Fast</option><option value="neural">Neural (best)</option></select></label>
+        <label><span>Exposure <output id="expOut">0.0</output></span><input id="exposure" type="range" min="-4" max="4" step="0.1" value="0" /></label>
+      </section>
+      <section>
+        <h2><b>04</b>Export</h2>
+        <div class="row">
+          <button id="png">PNG</button>
+          <button id="exr">EXR</button>
+        </div>
+        <button id="png16">16-bit PNG</button>
+        <p class="muted">PNG is display-ready. EXR keeps the full light for grading.</p>
+        <p class="muted"><span id="caps"></span> · <a href="docs/guide/quickstart.html">Use Glint on your site</a></p>
+      </section>
+    </aside>
 
-        <section>
-          <h2>Export</h2>
-          <div class="row">
-            <button id="png">PNG</button>
-            <button id="exr">EXR</button>
-          </div>
-          <button id="png16">16-bit PNG</button>
-          <p class="muted">PNG is display-ready. EXR keeps the full light for grading.</p>
-        </section>
-      </aside>
+    <footer class="dock">
+      <div class="dock-top">
+        <div id="status" role="status">Starting…</div>
+        <div class="pills"><span class="pill" id="pillSamples">0 spp</span><span class="pill" id="pillNoise">noise —</span></div>
+      </div>
+      <div class="dock-actions">
+        <button id="toggleA" class="sheet-toggle" type="button" aria-expanded="false" aria-controls="panelA">Scene · Light</button>
+        <button id="start" class="primary">Render</button>
+        <button id="stop" disabled>Stop</button>
+        <button id="toggleB" class="sheet-toggle" type="button" aria-expanded="false" aria-controls="panelB">Render · Export</button>
+      </div>
+    </footer>
 
-      <footer>
-        <span id="caps"></span> · <a href="docs/guide/quickstart.html">Use Glint on your site</a>
-      </footer>
+    <div id="cmdk" hidden>
+      <div class="cmd-box" role="dialog" aria-modal="true" aria-label="Command palette">
+        <input id="cmdq" type="text" placeholder="Type a command: render, sunset, export exr…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmdlist" />
+        <ul id="cmdlist" role="listbox"></ul>
+      </div>
     </div>
     <script type="module" src="/src/app.ts"></script>
   </body>

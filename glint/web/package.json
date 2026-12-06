@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Glint: browser-native WebGPU path tracer \u2014 TypeScript API and demo",
+  "description": "Glint: browser-native WebGPU path tracer — TypeScript API and demo",
   "license": "MIT OR Apache-2.0",
   "scripts": {
     "wasm": "../scripts/build-web.sh",
@@ -22,6 +22,7 @@
   "devDependencies": {
     "@babylonjs/core": "^7.40.0",
     "@babylonjs/serializers": "^7.40.0",
+    "@fontsource/space-grotesk": "^5.3.1",
     "@types/three": "^0.170.0",
     "@webgpu/types": "^0.1.50",
     "marked": "^15.0.12",

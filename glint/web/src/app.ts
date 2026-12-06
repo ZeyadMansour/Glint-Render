@@ -1,5 +1,8 @@
 // Glint Render: the installable app (PWA). Scene and light choice, render until clean, export.
 // Uses only the public Glint API; everything runs on the device.
+import '@fontsource/space-grotesk/400.css';
+import '@fontsource/space-grotesk/500.css';
+import '@fontsource/space-grotesk/600.css';
 import { Glint, GlintError, checkSupport } from './glint';
 
 const BASE = import.meta.env.BASE_URL;
@@ -76,12 +79,18 @@ function fail(e: unknown) {
   const g = e instanceof GlintError ? e : null;
   say(g ? g.message : String(e), true);
   rendering = false;
+  setFringe(FRINGE.idle);
   syncButtons();
 }
 function pill(id: string, text: string, cls = '') {
   const el = $(id);
   el.textContent = text;
   el.className = `pill ${cls}`;
+}
+// The g's fringe is the progress signal: wide while the frame is noisy, closed when it is clean.
+const FRINGE = { idle: 2, working: 5, clean: 0.4 };
+function setFringe(px: number) {
+  document.documentElement.style.setProperty('--fringe', `${Math.max(0.4, Math.min(6, px)).toFixed(2)}px`);
 }
 function syncButtons() {
   $<HTMLButtonElement>('start').disabled = rendering;
@@ -127,6 +136,7 @@ async function pickScene(id: string) {
     if ('url' in sc) await glint.loadScene(sc.url, { environment: 0.8 });
     else await glint.loadBuiltin(sc.builtin);
     await reapplyTransport();
+    setFringe(FRINGE.idle);
     glint.camera.orbit(id === 'blocks' ? { yaw: 35, pitch: 22, distance: 4.5 } : {});
     say('Ready. Press Render.');
   } catch (e) {
@@ -155,11 +165,14 @@ async function startRender() {
   rendering = true;
   syncButtons();
   const stopMode = s.stop === 'noise' ? { targetNoise: s.noise } : { targetSamples: s.samples };
+  setFringe(FRINGE.working);
   say(s.stop === 'noise' ? `Rendering until noise is below ${s.noise}%…` : `Rendering ${s.samples} samples…`);
   try {
     const r = await glint.render({ ...stopMode, timeLimitMs: s.timeLimit });
     rendering = false;
     syncButtons();
+    // Clean frame: the fringe closes. Otherwise it rests at the last noise it saw.
+    setFringe(r.reason === 'noise' ? FRINGE.clean : r.noise !== undefined ? r.noise * 0.9 : FRINGE.idle);
     const secs = (r.elapsedMs / 1000).toFixed(1);
     if (r.reason === 'noise') say(`Clean: ${r.samples} samples, noise ${r.noise?.toFixed(1)}%, ${secs} s.`);
     else if (r.reason === 'samples') say(`Done: ${r.samples} samples in ${secs} s${r.noise !== undefined ? `, noise ${r.noise.toFixed(1)}%` : ''}.`);
@@ -173,6 +186,7 @@ async function startRender() {
 function stopRender() {
   glint?.stop();
   rendering = false;
+  setFringe(FRINGE.idle);
   syncButtons();
 }
 
@@ -340,6 +354,156 @@ function bindControls() {
   });
 }
 
+// ---- command palette and sheets -------------------------------------------------------------
+
+interface Command { label: string; group: string; keys: string; run: () => void }
+
+const click = (selector: string) => () => document.querySelector<HTMLElement>(selector)?.click();
+function setSelect(id: string, value: string) {
+  return () => {
+    const el = $<HTMLSelectElement>(id);
+    el.value = value;
+    el.dispatchEvent(new Event('change'));
+  };
+}
+function toggleCheck(id: string) {
+  return () => {
+    const el = $<HTMLInputElement>(id);
+    el.checked = !el.checked;
+    el.dispatchEvent(new Event('change'));
+  };
+}
+function setNoise(v: number) {
+  return () => {
+    const el = $<HTMLInputElement>('noise');
+    el.value = String(v);
+    el.dispatchEvent(new Event('input'));
+    setSelect('stopMode', 'noise')();
+  };
+}
+
+function commands(): Command[] {
+  const list: Command[] = [
+    { group: 'Render', label: 'Render', keys: 'start go begin', run: () => void startRender() },
+    { group: 'Render', label: 'Stop rendering', keys: 'stop cancel halt', run: stopRender },
+    { group: 'Render', label: 'Render until very clean (1% noise)', keys: 'noise target clean fine', run: setNoise(1) },
+    { group: 'Render', label: 'Render until clean (2% noise)', keys: 'noise target clean', run: setNoise(2) },
+    { group: 'Render', label: 'Quick render (4% noise)', keys: 'noise target draft fast', run: setNoise(4) },
+    { group: 'Render', label: 'Stop at a fixed number of samples', keys: 'samples stop mode', run: setSelect('stopMode', 'samples') },
+    { group: 'Quality', label: 'Quality: full light transport', keys: 'quality full', run: setSelect('quality', 'full') },
+    { group: 'Quality', label: 'Quality: preview (2 bounces)', keys: 'quality preview fast', run: setSelect('quality', 'preview') },
+    { group: 'Quality', label: 'Toggle glass caustics', keys: 'caustics mnee glass', run: toggleCheck('caustics') },
+    { group: 'Quality', label: 'Toggle spectral dispersion', keys: 'spectral dispersion rainbow prism', run: toggleCheck('spectral') },
+    { group: 'Quality', label: 'Denoise: off', keys: 'denoise off none', run: setSelect('denoise', 'off') },
+    { group: 'Quality', label: 'Denoise: fast', keys: 'denoise fast', run: setSelect('denoise', 'fast') },
+    { group: 'Quality', label: 'Denoise: neural (best)', keys: 'denoise neural best ai', run: setSelect('denoise', 'neural') },
+    { group: 'Export', label: 'Export PNG', keys: 'export download save png image', run: click('#png') },
+    { group: 'Export', label: 'Export 16-bit PNG', keys: 'export download save png 16 bit', run: click('#png16') },
+    { group: 'Export', label: 'Export EXR (full light)', keys: 'export download save exr hdr', run: click('#exr') },
+    { group: 'App', label: 'Load your own model…', keys: 'model glb gltf open file upload', run: click('#pickModel') },
+    { group: 'App', label: 'Install the app', keys: 'install home screen pwa', run: () => { if (!$('install').hidden) $('install').click(); else say('Install: use your browser menu (iPhone: Share, then Add to Home Screen).'); } },
+  ];
+  for (const sc of SCENES) list.push({ group: 'Scene', label: `Scene: ${sc.label}`, keys: `scene ${sc.id} load`, run: click(`[data-scene="${sc.id}"]`) });
+  for (const en of ENVS) list.push({ group: 'Light', label: `Light: ${en.label}`, keys: `light lighting environment hdr ${en.id}`, run: click(`[data-env="${en.id}"]`) });
+  return list;
+}
+
+function setupPalette() {
+  const root = $('cmdk');
+  const input = $<HTMLInputElement>('cmdq');
+  const ul = $('cmdlist');
+  const all = commands();
+  let shown: Command[] = [];
+  let sel = 0;
+  let opener: HTMLElement | null = null;
+
+  const match = (c: Command, q: string) => {
+    const hay = `${c.label} ${c.group} ${c.keys}`.toLowerCase();
+    return q.split(/\s+/).filter(Boolean).every((t) => hay.includes(t));
+  };
+  const draw = () => {
+    ul.replaceChildren();
+    if (!shown.length) {
+      const li = document.createElement('li');
+      li.className = 'none';
+      li.textContent = 'No command found';
+      ul.append(li);
+      return;
+    }
+    shown.forEach((c, i) => {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(i === sel));
+      const name = document.createElement('span');
+      name.textContent = c.label;
+      const group = document.createElement('small');
+      group.textContent = c.group;
+      li.append(name, group);
+      li.onmousemove = () => { if (sel !== i) { sel = i; draw(); } };
+      li.onclick = () => run(i);
+      ul.append(li);
+    });
+    ul.children[sel]?.scrollIntoView({ block: 'nearest' });
+  };
+  const filter = () => {
+    const q = input.value.trim().toLowerCase();
+    shown = q ? all.filter((c) => match(c, q)) : all;
+    sel = 0;
+    draw();
+  };
+  const open = () => {
+    opener = document.activeElement as HTMLElement | null;
+    root.hidden = false;
+    input.value = '';
+    filter();
+    input.focus();
+  };
+  const close = () => {
+    root.hidden = true;
+    opener?.focus?.();
+  };
+  const run = (i: number) => {
+    const c = shown[i];
+    if (!c) return;
+    close();
+    c.run();
+  };
+
+  input.oninput = filter;
+  input.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(sel + 1, shown.length - 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(sel - 1, 0); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(sel); }
+    else if (e.key === 'Tab') { e.preventDefault(); }
+  };
+  root.onclick = (e) => { if (e.target === root) close(); };
+  $('palette').onclick = open;
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (root.hidden) open(); else close();
+    } else if (e.key === 'Escape' && !root.hidden) {
+      close();
+    }
+  });
+  const kbd = document.querySelector('#palette kbd');
+  if (kbd && !/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)) kbd.textContent = 'Ctrl K';
+}
+
+// On narrow screens the two panels are bottom sheets, one open at a time.
+function setupSheets() {
+  const pairs: [string, string][] = [['toggleA', 'panelA'], ['toggleB', 'panelB']];
+  for (const [btn, panel] of pairs) {
+    $(btn).onclick = () => {
+      const willOpen = !$(panel).classList.contains('open');
+      for (const [b, p] of pairs) {
+        $(p).classList.toggle('open', p === panel && willOpen);
+        $(b).setAttribute('aria-expanded', String(p === panel && willOpen));
+      }
+    };
+  }
+}
+
 // ---- install and offline --------------------------------------------------------------------
 
 function setupInstall() {
@@ -370,6 +534,7 @@ function setupInstall() {
 
 async function main() {
   setupInstall();
+  setupSheets();
   const support = await checkSupport();
   if (!support.ok) {
     const b = $('banner');
@@ -384,7 +549,10 @@ async function main() {
     ...transportOptions(),
     onProgress: (p) => {
       pill('pillSamples', `${p.samples} spp`);
-      if (p.noise !== undefined) pill('pillNoise', `noise ${p.noise.toFixed(1)}%`, p.noise <= s.noise ? 'ok' : '');
+      if (p.noise !== undefined) {
+        pill('pillNoise', `noise ${p.noise.toFixed(1)}%`, p.noise <= s.noise ? 'ok' : '');
+        setFringe(p.noise * 0.9);
+      }
     },
     onError: fail,
     onRecovered: () => say('The GPU reset and the render was restored.'),
@@ -394,6 +562,7 @@ async function main() {
   $('caps').textContent = glint.capabilities.split('\n').slice(0, 1).join(' ');
   appliedTransport = JSON.stringify(transportOptions());
   bindControls();
+  setupPalette();
   await applyEnv();
   await pickScene('blocks');
 }

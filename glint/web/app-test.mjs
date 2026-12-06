@@ -60,6 +60,22 @@ try {
   const pillNoise = await page.evaluate(() => document.getElementById('pillNoise').textContent);
   check(/noise \d/.test(pillNoise), `noise pill shows an estimate (${pillNoise})`);
 
+  // The g's fringe closes when the frame is clean (0.4px) and is wide while idle or noisy.
+  const fringe = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--fringe')));
+  check(fringe < 1, `fringe closed on a clean frame (${fringe}px)`);
+
+  // Command palette: Ctrl+K opens it, typing filters, Enter runs, Escape closes.
+  await page.keyboard.press('Control+k');
+  check(await page.evaluate(() => !document.getElementById('cmdk').hidden), 'Ctrl+K opens the command palette');
+  await page.keyboard.type('very clean');
+  const hits = await page.evaluate(() => [...document.querySelectorAll('#cmdlist li')].map((li) => li.textContent));
+  check(hits.length === 1 && /1% noise/.test(hits[0]), `palette filters to one command (${hits.length})`);
+  await page.keyboard.press('Enter');
+  check(await page.evaluate(() => document.getElementById('cmdk').hidden && document.getElementById('noise').value === '1' && document.getElementById('noiseOut').textContent === '1%'), 'palette command sets the noise target to 1%');
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Escape');
+  check(await page.evaluate(() => document.getElementById('cmdk').hidden), 'Escape closes the palette');
+
   // Light switching: sky has its own sun control; plain grey hides the map controls.
   await page.evaluate(() => document.querySelector('[data-env="sky"]').click());
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: sky'), null, { timeout: 900000 });

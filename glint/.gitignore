@@ -8,3 +8,5 @@
 !docs/**/*.png
 tests/assets/*
 web/dist-lib/
+!web/public/icons/
+!web/public/icons/*.png
