@@ -136,6 +136,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    defaults:
+      run:
+        working-directory: .  # this job has no checkout, so the workflow-wide 'glint' folder does not exist here
     steps:
       - name: Check Cloudflare secret
         id: cf

@@ -62,6 +62,9 @@ function saveSettings(s: Settings) {
 
 const s = loadSettings();
 let glint: Glint | null = null;
+// What the renderer already has. Each change that needs a rebuild is skipped when nothing changed.
+let appliedTransport = '';
+let appliedEnv = '';
 let rendering = false;
 let sceneId = 'blocks';
 
@@ -90,8 +93,14 @@ function syncButtons() {
 
 // ---- lighting ------------------------------------------------------------------------------
 
-async function applyEnv() {
+function envKey(): string {
+  return s.env === 'sky' ? `sky|${s.elevation}|${s.intensity}` : s.env;
+}
+
+async function applyEnv(force = false) {
   if (!glint) return;
+  if (!force && appliedEnv === envKey()) return;
+  appliedEnv = envKey();
   if (s.env === 'none') {
     await glint.clearEnvironmentMap();
   } else if (s.env === 'sky') {
@@ -118,7 +127,6 @@ async function pickScene(id: string) {
     if ('url' in sc) await glint.loadScene(sc.url, { environment: 0.8 });
     else await glint.loadBuiltin(sc.builtin);
     await reapplyTransport();
-    await applyEnv();
     glint.camera.orbit(id === 'blocks' ? { yaw: 35, pitch: 22, distance: 4.5 } : {});
     say('Ready. Press Render.');
   } catch (e) {
@@ -134,7 +142,6 @@ async function loadFiles(files: File[]) {
     sceneId = '';
     syncButtons();
     await reapplyTransport();
-    await applyEnv();
     say(`Loaded ${files[0].name}. Press Render.`);
   } catch (e) {
     fail(e);
@@ -170,12 +177,23 @@ function stopRender() {
 }
 
 // Spectral and caustics change which GPU program runs; rebuild only when a switch changes.
+function transportOptions() {
+  return {
+    quality: s.quality,
+    caustics: s.caustics ? ('mnee' as const) : ('off' as const),
+    denoise: s.denoise,
+    // Spectral transport needs grey light: only request it when there is no environment map.
+    spectral: s.spectral && s.env === 'none',
+  };
+}
+
 async function reapplyTransport() {
   if (!glint) return;
-  const quality = s.quality;
-  const caustics = s.caustics ? 'mnee' : 'off';
-  // Spectral transport needs grey light: only request it when there is no environment map.
-  await glint.reconfigure({ quality, caustics, denoise: s.denoise, spectral: s.spectral && s.env === 'none' });
+  const opts = transportOptions();
+  const key = JSON.stringify(opts);
+  if (key === appliedTransport) return;
+  await glint.reconfigure(opts);
+  appliedTransport = key;
 }
 
 // ---- wiring --------------------------------------------------------------------------------
@@ -363,6 +381,7 @@ async function main() {
   glint = await Glint.create(canvas, {
     autoStart: false,
     exposure: s.exposure,
+    ...transportOptions(),
     onProgress: (p) => {
       pill('pillSamples', `${p.samples} spp`);
       if (p.noise !== undefined) pill('pillNoise', `noise ${p.noise.toFixed(1)}%`, p.noise <= s.noise ? 'ok' : '');
@@ -373,7 +392,9 @@ async function main() {
   window.glint = glint;
   glint.camera.controls(canvas);
   $('caps').textContent = glint.capabilities.split('\n').slice(0, 1).join(' ');
+  appliedTransport = JSON.stringify(transportOptions());
   bindControls();
+  await applyEnv();
   await pickScene('blocks');
 }
 

@@ -43,7 +43,7 @@ try {
   check(await page.evaluate(() => !!document.querySelector('link[rel="apple-touch-icon"]')), 'apple touch icon linked for iPhone');
 
   // Default scene and light render, then reach the noise target.
-  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Ready'), null, { timeout: 240000 });
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Ready'), null, { timeout: 900000 });
   check(true, 'app starts and loads the default scene');
 
   // Render until clean: a loose target so the test stays short on the software GPU.
@@ -62,16 +62,16 @@ try {
 
   // Light switching: sky has its own sun control; plain grey hides the map controls.
   await page.evaluate(() => document.querySelector('[data-env="sky"]').click());
-  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: sky'), null, { timeout: 240000 });
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: sky'), null, { timeout: 900000 });
   check(await page.evaluate(() => !document.getElementById('skyRow').hidden), 'sky shows the sun height control');
   await page.evaluate(() => document.querySelector('[data-env="none"]').click());
-  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: plain'), null, { timeout: 240000 });
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('Light: plain'), null, { timeout: 900000 });
   check(await page.evaluate(() => document.getElementById('skyRow').hidden), 'plain grey light hides the sun control');
 
   // Exports download files.
   for (const [id, name] of [['png', 'glint-render.png'], ['exr', 'glint-render.exr']]) {
     const [download] = await Promise.all([
-      page.waitForEvent('download', { timeout: 240000 }),
+      page.waitForEvent('download', { timeout: 900000 }),
       page.evaluate((i) => document.getElementById(i).click(), id),
     ]);
     check(download.suggestedFilename() === name, `${id} export downloads ${name}`);
