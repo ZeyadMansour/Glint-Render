@@ -217,9 +217,11 @@ jobs:
         if: steps.cf.outputs.enabled == 'true'
         run: |
           for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' https://glint-render.pages.dev/app.html || true)
-            echo "attempt $i: HTTP $code"
-            [ "$code" = 200 ] && { echo "LIVE: https://glint-render.pages.dev"; exit 0; }
+            # Pages serves clean URLs (/app.html redirects to /app), so follow redirects.
+            root=$(curl -sL -o /dev/null -w '%{http_code}' https://glint-render.pages.dev/ || true)
+            app=$(curl -sL -o page.html -w '%{http_code} %{url_effective}' https://glint-render.pages.dev/app.html || true)
+            echo "attempt $i: / -> $root, /app.html -> $app"
+            if [ "$root" = 200 ] && [ "${app%% *}" = 200 ] && grep -q 'Glint Render' page.html; then echo "LIVE: https://glint-render.pages.dev"; exit 0; fi
             sleep 10
           done
           echo "::error::Site did not answer 200 within 5 minutes (new pages.dev names can take a few minutes for DNS)"; exit 1
