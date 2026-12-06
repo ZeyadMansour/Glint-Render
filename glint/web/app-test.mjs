@@ -80,6 +80,8 @@ try {
   // Saved settings survive a reload.
   await page.evaluate(() => { localStorage.setItem('glint-render', JSON.stringify({ ...JSON.parse(localStorage.getItem('glint-render') ?? '{}'), exposure: 1 })); });
   await page.reload();
+  // The controls are wired once the engine is up (the 'caps' line is filled just before that).
+  await page.waitForFunction(() => document.getElementById('caps').textContent.length > 0, null, { timeout: 900000 });
   check(await page.evaluate(() => document.getElementById('exposure').value === '1'), 'settings are remembered on this device');
 
   // Offline: after a visit the service worker serves the app shell.

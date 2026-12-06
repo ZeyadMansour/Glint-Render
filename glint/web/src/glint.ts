@@ -666,7 +666,14 @@ export class Glint {
         const t = { exposure: 2 ** this.display.exposure, toneMap: this.display.toneMap };
         const v = prev ? estimateNoise(prev, snap, t) : null;
         this.noise.snap = snap;
-        if (v !== null) this.noise.value = v;
+        if (v !== null) {
+          this.noise.value = v;
+          // Report the new estimate now: the render may finish on this very tick, and no later
+          // frame would otherwise carry it to listeners.
+          const p: Progress = { samples, elapsedMs: performance.now() - this.startedAt, samplesPerSecond: this.rate.sps, noise: v };
+          this.emit('progress', p);
+          this.job?.opts.onProgress?.(p);
+        }
         if (v !== null && v <= target && this.job?.opts.targetNoise === target) this.finishJob('noise');
       })
       .catch(() => {
