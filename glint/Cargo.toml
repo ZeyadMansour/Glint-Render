@@ -16,7 +16,7 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/ZeyadMansour/GENESIS-4"
+repository = "https://github.com/ZeyadMansour/glint-render"
 
 [workspace.dependencies]
 glint-core = { path = "crates/glint-core" }
