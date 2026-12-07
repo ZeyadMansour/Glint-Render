@@ -118,6 +118,26 @@ pub fn closest_hit(scene: &crate::Scene, o: Vec3, d: Vec3) -> Option<Hit> {
             });
         }
     }
+    // Instanced prototypes: move the ray into the instance's local space (t is unchanged
+    // because the direction is not normalised) and test the prototype's triangles there.
+    for inst in &scene.instances {
+        let inv = crate::scene::affine_inverse(&inst.transform);
+        let lo = apply_point(&inv, o);
+        let ld = apply_dir(&inv, d);
+        for tri in &scene.prototypes[inst.prototype as usize] {
+            if let Some(t) = ray_triangle(lo, ld, tri, tmax) {
+                tmax = t;
+                let v = tri.v.map(|p| apply_point(&inst.transform, p));
+                let n = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+                best = Some(Hit {
+                    t,
+                    point: add(o, scale(d, t)),
+                    normal: face(n, d),
+                    material: tri.material,
+                });
+            }
+        }
+    }
     for sph in &scene.spheres {
         if let Some(t) = ray_sphere(o, d, sph, tmax) {
             tmax = t;
@@ -132,6 +152,24 @@ pub fn closest_hit(scene: &crate::Scene, o: Vec3, d: Vec3) -> Option<Hit> {
         }
     }
     best
+}
+
+/// Point transform by a column-major affine matrix.
+fn apply_point(m: &[[f32; 4]; 4], p: Vec3) -> Vec3 {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+    ]
+}
+
+/// Direction transform (no translation) by a column-major affine matrix.
+fn apply_dir(m: &[[f32; 4]; 4], d: Vec3) -> Vec3 {
+    [
+        m[0][0] * d[0] + m[1][0] * d[1] + m[2][0] * d[2],
+        m[0][1] * d[0] + m[1][1] * d[1] + m[2][1] * d[2],
+        m[0][2] * d[0] + m[1][2] * d[1] + m[2][2] * d[2],
+    ]
 }
 
 /// `n` flipped if needed so that it opposes the ray direction `d`.
@@ -262,6 +300,54 @@ mod tests {
 mod pick_tests {
     use super::*;
     use crate::{Camera, Scene};
+
+    #[test]
+    fn closest_hit_finds_an_instance_and_follows_its_transform() {
+        let cam = || Camera {
+            origin: [0.0, 1.0, 5.0],
+            target: [0.0, 1.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            vfov_deg: 40.0,
+        };
+        // A unit floor quad at y = 0, stored once as a prototype.
+        let mut proto = Scene::new(cam());
+        let m = proto.add_material([0.5; 3], [0.0; 3]);
+        proto.add_quad(
+            [-0.5, 0.0, -0.5],
+            [0.5, 0.0, -0.5],
+            [0.5, 0.0, 0.5],
+            [-0.5, 0.0, 0.5],
+            m,
+        );
+        let mut scene = Scene::new(cam());
+        scene.add_material([0.5; 3], [0.0; 3]);
+        let id = scene
+            .add_prototype(std::mem::take(&mut proto.triangles))
+            .unwrap();
+        let at = |x: f32| {
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [x, 0.0, 0.0, 1.0],
+            ]
+        };
+        let inst = scene.add_instance(id, at(2.0));
+
+        // Straight down onto the quad moved to x = 2: the hit is at (2, 0, 0) with normal +y.
+        let hit = closest_hit(&scene, [2.0, 3.0, 0.0], [0.0, -1.0, 0.0]).expect("instance hit");
+        assert!((hit.t - 3.0).abs() < 1e-4, "t = {}", hit.t);
+        assert!(
+            (hit.normal[1] - 1.0).abs() < 1e-4,
+            "normal = {:?}",
+            hit.normal
+        );
+        // The same ray misses once the instance moves away.
+        scene.set_instance_transform(inst, at(-4.0)).unwrap();
+        assert!(closest_hit(&scene, [2.0, 3.0, 0.0], [0.0, -1.0, 0.0]).is_none());
+        // Its new place is hit at x = -4.
+        assert!(closest_hit(&scene, [-4.0, 3.0, 0.0], [0.0, -1.0, 0.0]).is_some());
+    }
 
     #[test]
     fn closest_hit_finds_the_nearest_surface_and_faces_the_ray() {

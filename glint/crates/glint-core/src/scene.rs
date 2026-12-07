@@ -1063,6 +1063,21 @@ impl Scene {
 
     /// Place prototype `prototype` with an object-to-world affine transform
     /// (column-major, `transform[c][r]`, last row `[0, 0, 0, 1]`).
+    /// Moves or re-orients an existing instance. Scene edits go through this, so a loaded
+    /// object keeps its identity and only its transform changes.
+    pub fn set_instance_transform(
+        &mut self,
+        index: u32,
+        transform: [[f32; 4]; 4],
+    ) -> Result<(), String> {
+        let inst = self
+            .instances
+            .get_mut(index as usize)
+            .ok_or_else(|| format!("no instance {index}"))?;
+        inst.transform = transform;
+        Ok(())
+    }
+
     pub fn add_instance(&mut self, prototype: u32, transform: [[f32; 4]; 4]) -> u32 {
         self.instances.push(Instance {
             prototype,

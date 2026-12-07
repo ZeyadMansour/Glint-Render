@@ -41,6 +41,18 @@ pub struct GltfScene {
     pub bounds_min: Vec3,
     /// Maximum corner of the world-space bounds.
     pub bounds_max: Vec3,
+    /// Mesh nodes kept as editable objects: each is an instance of its own prototype, so its
+    /// transform can change after loading (see `Scene::set_instance_transform`).
+    pub objects: Vec<Object>,
+}
+
+/// One editable mesh node of a loaded glTF.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Object {
+    /// The node's name in the file, or `node<index>` when it has none.
+    pub name: String,
+    /// Index into `scene.instances`.
+    pub instance: u32,
 }
 
 /// Column-major 4×4 transform applied to points.
@@ -229,6 +241,7 @@ fn build(
             .flat_map(|s| s.nodes().collect::<Vec<_>>())
             .collect(),
     };
+    let mut objects: Vec<Object> = Vec::new();
     let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> =
         roots.into_iter().map(|n| (n, identity())).collect();
     while let Some((node, parent)) = stack.pop() {
@@ -238,6 +251,14 @@ fn build(
         }
         let Some(mesh) = node.mesh() else { continue };
         let flip = det3(&world) < 0.0;
+        // A node becomes an editable instance unless it is mirrored (instances keep the
+        // baked orientation rules, so mirrors stay baked) or emits light (prototypes cannot).
+        let instanced = !flip
+            && mesh
+                .primitives()
+                .all(|p| p.material().emissive_factor() == [0.0; 3]);
+        let xf = if instanced { identity() } else { world };
+        let mut node_tris: Vec<Triangle> = Vec::new();
         for prim in mesh.primitives() {
             if prim.mode() != gltf::mesh::Mode::Triangles {
                 continue;
@@ -246,16 +267,16 @@ fn build(
             let Some(positions) = reader.read_positions() else {
                 continue;
             };
-            let pos: Vec<Vec3> = positions.map(|p| transform_point(&world, p)).collect();
+            let pos: Vec<Vec3> = positions.map(|p| transform_point(&xf, p)).collect();
             let normals: Option<Vec<Vec3>> = reader
                 .read_normals()
-                .map(|ns| ns.map(|n| transform_normal(&world, n)).collect());
+                .map(|ns| ns.map(|n| transform_normal(&xf, n)).collect());
             let uvs: Option<Vec<[f32; 2]>> =
                 reader.read_tex_coords(0).map(|t| t.into_f32().collect());
             // TANGENT: xyz transformed as a direction; handedness flips with a mirror.
             let tangents: Option<Vec<[f32; 4]>> = reader.read_tangents().map(|ts| {
                 ts.map(|t| {
-                    let d = transform_dir(&world, [t[0], t[1], t[2]]);
+                    let d = transform_dir(&xf, [t[0], t[1], t[2]]);
                     let w = if flip { -t[3] } else { t[3] };
                     [d[0], d[1], d[2], w]
                 })
@@ -336,13 +357,19 @@ fn build(
                         t.swap(1, 2);
                     }
                 }
-                for p in &v {
+                // Bounds are world-space: an instanced node's local points go through `world`.
+                let wv = if instanced {
+                    v.map(|p| transform_point(&world, p))
+                } else {
+                    v
+                };
+                for p in &wv {
                     for c in 0..3 {
                         lo[c] = lo[c].min(p[c]);
                         hi[c] = hi[c].max(p[c]);
                     }
                 }
-                scene.triangles.push(Triangle {
+                node_tris.push(Triangle {
                     v,
                     material: mat,
                     n,
@@ -351,14 +378,31 @@ fn build(
                 });
             }
         }
+        if instanced && !node_tris.is_empty() {
+            let name = node
+                .name()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("node{}", node.index()));
+            match scene.add_prototype(std::mem::take(&mut node_tris)) {
+                Ok(proto) => {
+                    let instance = scene.add_instance(proto, world);
+                    objects.push(Object { name, instance });
+                }
+                Err(_) => unreachable!("instanced nodes have no emitters"),
+            }
+        } else {
+            // Baked nodes: their triangles are already in world space through `xf`.
+            scene.triangles.append(&mut node_tris);
+        }
     }
-    if scene.triangles.is_empty() {
+    if scene.triangles.is_empty() && scene.instances.is_empty() {
         return Err(GltfError::Empty(origin.to_string()));
     }
     Ok(GltfScene {
         scene,
         bounds_min: lo,
         bounds_max: hi,
+        objects,
     })
 }
 

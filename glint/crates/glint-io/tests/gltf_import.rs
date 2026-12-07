@@ -77,11 +77,10 @@ fn sponza_loads_with_textures() {
         g.scene.mr_textures.len(),
         g.scene.normal_textures.len()
     );
-    assert!(
-        g.scene.triangles.len() > 200_000,
-        "triangles {}",
-        g.scene.triangles.len()
-    );
+    // Mesh nodes are instances of prototypes now, so count baked and instanced triangles together.
+    let total: usize =
+        g.scene.triangles.len() + g.scene.prototypes.iter().map(Vec::len).sum::<usize>();
+    assert!(total > 200_000, "triangles {total}");
     assert!(
         g.scene.base_textures.len() >= 20,
         "base textures {}",
@@ -89,7 +88,13 @@ fn sponza_loads_with_textures() {
     );
     assert!(g.scene.materials.iter().any(|m| m.base_tex.is_some()));
     // Sponza supplies TANGENT: the per-vertex tangent path runs on real geometry.
-    assert!(g.scene.triangles.iter().any(|t| t.tan.is_some()));
+    let has_tangents = g
+        .scene
+        .triangles
+        .iter()
+        .chain(g.scene.prototypes.iter().flatten())
+        .any(|t| t.tan.is_some());
+    assert!(has_tangents);
 }
 
 /// Minimal glTF with one emissive triangle and KHR_materials_emissive_strength.
