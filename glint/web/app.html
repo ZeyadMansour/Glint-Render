@@ -44,6 +44,11 @@
         background: rgba(220, 132, 60, .22); pointer-events: auto; touch-action: none; cursor: grab; }
       .mark-box.sel { background: #DC843C; box-shadow: 0 0 0 4px rgba(220, 132, 60, .3); }
       .softboxes { display: grid; gap: 8px; }
+      .library { display: grid; gap: 8px; }
+      .libList { display: grid; gap: 4px; max-height: 200px; overflow-y: auto; }
+      .libItem { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 4px; min-height: 0; }
+      .libItem img { width: 36px; height: 36px; border-radius: 6px; object-fit: cover; flex: none; background: var(--line); }
+      .libItem span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
       .sbhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 500 12px/1 var(--mono); }
       .sbhead button { min-height: 0; padding: 4px 8px; }
       .box-row { display: grid; gap: 6px; padding: 8px; border: 1px solid #343b4a; border-radius: 6px; cursor: pointer; }
@@ -185,6 +190,11 @@
         <div class="chips" id="scenes"></div>
         <label class="check"><input id="modelFile" type="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg" multiple hidden /><button id="pickModel" type="button" style="width:100%">Your model…</button></label>
         <div id="drop">or drop a .glb / .gltf here</div>
+        <div class="library">
+          <input id="libQuery" type="search" placeholder="Search free models (Poly Haven, CC0)" aria-label="Search free models" autocomplete="off" />
+          <div id="libList" class="libList" role="list" aria-label="Library models"></div>
+          <span class="muted" id="libStatus">Loading the library…</span>
+        </div>
       </section>
       <section>
         <h2><b>02</b>Light</h2>

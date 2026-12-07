@@ -5,6 +5,7 @@ import '@fontsource/space-grotesk/500.css';
 import '@fontsource/space-grotesk/600.css';
 import { Glint, GlintError, checkSupport, kelvinToRgb, type Softbox } from './glint';
 import { noiseMap, snapshot, type NoiseSnapshot } from './noise';
+import * as library from './library';
 
 const BASE = import.meta.env.BASE_URL;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -168,6 +169,68 @@ async function loadFiles(files: File[]) {
     say(`Loaded ${files[0].name}. Press Render.`);
   } catch (e) {
     fail(e);
+  }
+}
+
+/** Loads one library model (Poly Haven, CC0) at the largest resolution up to 2k. */
+async function loadLibraryModel(m: library.LibraryModel) {
+  if (!glint) return;
+  say(`Loading ${m.name}…`);
+  try {
+    const choices = await library.gltfChoices(m.slug);
+    const pick = choices.find((c) => parseInt(c.resolution, 10) <= 2) ?? choices[choices.length - 1];
+    if (!pick) throw new Error(`${m.name} has no glTF download.`);
+    const url = await library.gltfBlobUrl(pick);
+    try {
+      await glint.loadScene(url, { environment: 0.8 });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    sceneId = '';
+    syncButtons();
+    await reapplyTransport();
+    $('libStatus').textContent = library.licenseLine(m);
+    say(`Loaded ${m.name}. Press Render.`);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** Shows the library models that match the search, with their thumbnails. */
+function renderLibrary() {
+  const list = $('libList');
+  const q = $<HTMLInputElement>('libQuery').value.trim().toLowerCase();
+  const hits = libraryModels.filter((m) => !q || m.name.toLowerCase().includes(q) || m.categories.some((c) => c.toLowerCase().includes(q))).slice(0, 40);
+  list.replaceChildren(
+    ...hits.map((m) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'libItem';
+      b.setAttribute('role', 'listitem');
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.src = m.thumbnail;
+      const name = document.createElement('span');
+      name.textContent = m.name;
+      b.append(img, name);
+      b.onclick = () => void loadLibraryModel(m);
+      return b;
+    }),
+  );
+  if (!hits.length) list.textContent = '';
+}
+
+let libraryModels: library.LibraryModel[] = [];
+
+async function setupLibrary() {
+  $<HTMLInputElement>('libQuery').oninput = () => renderLibrary();
+  try {
+    libraryModels = await library.listModels();
+    $('libStatus').textContent = `${libraryModels.length} free models, CC0. ${library.POLY_HAVEN_CREDIT}.`;
+    renderLibrary();
+  } catch (e) {
+    $('libStatus').textContent = `The library is unavailable offline or blocked (${e instanceof Error ? e.message : e}).`;
   }
 }
 
@@ -765,6 +828,7 @@ function bindControls() {
     scenes.append(b);
   }
   $('pickModel').onclick = () => $('modelFile').click();
+  void setupLibrary();
   $<HTMLInputElement>('modelFile').onchange = (e) => void loadFiles(Array.from((e.target as HTMLInputElement).files ?? []));
 
   // Lights
