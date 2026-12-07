@@ -99,6 +99,8 @@ pub struct Hit {
     pub normal: Vec3,
     /// Index into [`Scene::materials`].
     pub material: u32,
+    /// Index into [`Scene::instances`] when the hit is on an instanced object.
+    pub instance: Option<u32>,
 }
 
 /// Brute-force closest hit over the scene's triangles and spheres (a picking query, not a
@@ -115,12 +117,13 @@ pub fn closest_hit(scene: &crate::Scene, o: Vec3, d: Vec3) -> Option<Hit> {
                 point: add(o, scale(d, t)),
                 normal: face(n, d),
                 material: tri.material,
+                instance: None,
             });
         }
     }
     // Instanced prototypes: move the ray into the instance's local space (t is unchanged
     // because the direction is not normalised) and test the prototype's triangles there.
-    for inst in &scene.instances {
+    for (idx, inst) in scene.instances.iter().enumerate() {
         let inv = crate::scene::affine_inverse(&inst.transform);
         let lo = apply_point(&inv, o);
         let ld = apply_dir(&inv, d);
@@ -134,6 +137,7 @@ pub fn closest_hit(scene: &crate::Scene, o: Vec3, d: Vec3) -> Option<Hit> {
                     point: add(o, scale(d, t)),
                     normal: face(n, d),
                     material: tri.material,
+                    instance: Some(idx as u32),
                 });
             }
         }
@@ -148,6 +152,7 @@ pub fn closest_hit(scene: &crate::Scene, o: Vec3, d: Vec3) -> Option<Hit> {
                 point: p,
                 normal: face(n, d),
                 material: sph.material,
+                instance: None,
             });
         }
     }

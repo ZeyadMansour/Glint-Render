@@ -135,7 +135,27 @@ async function applyEnv(force = false) {
 
 // ---- scenes --------------------------------------------------------------------------------
 
-async function pickScene(id: string) {
+/**
+ * Scene loads run one after another, in the order they were asked for, so the last one asked for
+ * is the one that stays (the default scene at startup can no longer finish after a library model).
+ */
+let sceneTail: Promise<void> = Promise.resolve();
+function inOrder(task: () => Promise<void>): Promise<void> {
+  const next = sceneTail.then(task);
+  sceneTail = next.catch(() => undefined);
+  return next;
+}
+function pickScene(id: string): Promise<void> {
+  return inOrder(() => pickSceneNow(id));
+}
+function loadFiles(files: File[]): Promise<void> {
+  return inOrder(() => loadFilesNow(files));
+}
+function loadLibraryModel(m: library.LibraryModel): Promise<void> {
+  return inOrder(() => loadLibraryModelNow(m));
+}
+
+async function pickSceneNow(id: string) {
   const sc = SCENES.find((x) => x.id === id);
   if (!glint || !sc) return;
   sceneId = id;
@@ -149,6 +169,7 @@ async function pickScene(id: string) {
     }
     if ('url' in sc) await glint.loadScene(sc.url, { environment: 0.8 });
     else await glint.loadBuiltin(sc.builtin);
+    resetObjects();
     await reapplyTransport();
     setFringe(FRINGE.idle);
     glint.camera.orbit(id === 'blocks' ? { yaw: 35, pitch: 22, distance: 4.5 } : {});
@@ -158,11 +179,12 @@ async function pickScene(id: string) {
   }
 }
 
-async function loadFiles(files: File[]) {
+async function loadFilesNow(files: File[]) {
   if (!glint || !files.length) return;
   say('Loading your model…');
   try {
     await glint.loadScene(files, { environment: 0.8 });
+    resetObjects();
     sceneId = '';
     syncButtons();
     await reapplyTransport();
@@ -173,7 +195,7 @@ async function loadFiles(files: File[]) {
 }
 
 /** Loads one library model (Poly Haven, CC0) at the largest resolution up to 2k. */
-async function loadLibraryModel(m: library.LibraryModel) {
+async function loadLibraryModelNow(m: library.LibraryModel) {
   if (!glint) return;
   say(`Loading ${m.name}…`);
   try {
@@ -183,6 +205,7 @@ async function loadLibraryModel(m: library.LibraryModel) {
     const url = await library.gltfBlobUrl(pick);
     try {
       await glint.loadScene(url, { environment: 0.8 });
+      resetObjects();
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -232,6 +255,98 @@ async function setupLibrary() {
   } catch (e) {
     $('libStatus').textContent = `The library is unavailable offline or blocked (${e instanceof Error ? e.message : e}).`;
   }
+}
+
+// ---- scene objects --------------------------------------------------------------------------
+
+/** The object being moved, or -1. Offsets are relative to where the file placed each object. */
+let selectedObject = -1;
+const objectBase = new Map<number, number[]>();
+const objectOffset = new Map<number, [number, number, number]>();
+
+/** Forgets the objects of the previous scene; call after every scene change. */
+function resetObjects() {
+  objectBase.clear();
+  objectOffset.clear();
+  selectedObject = -1;
+  renderObjects();
+}
+
+function renderObjects() {
+  const list = glint ? glint.objects() : [];
+  $('objectsBox').hidden = list.length === 0;
+  $('objectList').replaceChildren(
+    ...list.map((o) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `libItem${o.index === selectedObject ? ' sel' : ''}`;
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', String(o.index === selectedObject));
+      const name = document.createElement('span');
+      name.textContent = o.name;
+      b.append(name);
+      b.onclick = () => selectObject(o.index);
+      return b;
+    }),
+  );
+  const edit = selectedObject >= 0;
+  $('objectEdit').hidden = !edit;
+  if (!edit) return;
+  $('objName').textContent = list[selectedObject]?.name ?? '';
+  const off = objectOffset.get(selectedObject) ?? [0, 0, 0];
+  (['X', 'Y', 'Z'] as const).forEach((axis, i) => {
+    $<HTMLInputElement>(`obj${axis}`).value = String(off[i]);
+    $(`obj${axis}Out`).textContent = off[i].toFixed(2);
+  });
+}
+
+function selectObject(index: number) {
+  if (!glint) return;
+  try {
+    if (!objectBase.has(index)) objectBase.set(index, glint.objectTransform(index));
+  } catch (e) {
+    fail(e);
+    return;
+  }
+  selectedObject = index;
+  renderObjects();
+  say('Move it with the sliders, or reset its position.');
+}
+
+/** Moves the selected object to its loaded place plus the slider offsets; other objects stay put. */
+function moveSelected() {
+  if (!glint || selectedObject < 0) return;
+  const base = objectBase.get(selectedObject);
+  if (!base) return;
+  const [x, y, z] = objectOffset.get(selectedObject) ?? [0, 0, 0];
+  const t = [...base];
+  t[12] += x;
+  t[13] += y;
+  t[14] += z;
+  glint.moveObject(selectedObject, t).catch(fail);
+}
+
+function setupObjects() {
+  (['X', 'Y', 'Z'] as const).forEach((axis, i) => {
+    const input = $<HTMLInputElement>(`obj${axis}`);
+    // Readouts follow the slider while dragging; the move runs when it is released.
+    input.oninput = () => {
+      $(`obj${axis}Out`).textContent = Number(input.value).toFixed(2);
+    };
+    input.onchange = () => {
+      if (selectedObject < 0) return;
+      const off = objectOffset.get(selectedObject) ?? [0, 0, 0];
+      off[i] = Number(input.value);
+      objectOffset.set(selectedObject, off as [number, number, number]);
+      moveSelected();
+    };
+  });
+  $('objReset').onclick = () => {
+    if (selectedObject < 0) return;
+    objectOffset.delete(selectedObject);
+    renderObjects();
+    moveSelected();
+  };
 }
 
 // ---- lens and takes -------------------------------------------------------------------------
@@ -479,12 +594,13 @@ const clampRange = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(
 /** Softbox size from its distance to the subject: a third of the distance, within sensible limits. */
 const boxSize = (dist: number) => clampRange(dist * 0.3, 0.2, 4);
 
-type TapMode = 'orbit' | 'focus' | 'paint' | 'place';
+type TapMode = 'orbit' | 'focus' | 'paint' | 'place' | 'select';
 const TAP_MODES: { id: TapMode; label: string; hint: string }[] = [
   { id: 'orbit', label: 'Orbit', hint: 'Drag to orbit, scroll to zoom.' },
   { id: 'focus', label: 'Tap to focus', hint: 'Tap a surface to focus on it.' },
   { id: 'paint', label: 'Paint highlight', hint: 'Tap a glossy surface: a softbox is placed so its highlight lands there.' },
   { id: 'place', label: 'Place light', hint: 'Tap a surface to put a softbox just in front of it.' },
+  { id: 'select', label: 'Select object', hint: 'Tap an object to select it, then move it with the sliders.' },
 ];
 let tapMode: TapMode = 'orbit';
 let selectedBox = -1;
@@ -741,6 +857,9 @@ function tap(e: PointerEvent) {
     say(`Focus set to ${s.focus.toFixed(2)} units.`);
   } else if (tapMode === 'paint') {
     paintHighlight(b.eye, hit.point, hit.normal);
+  } else if (tapMode === 'select') {
+    if (hit.object < 0) say('That surface is not an editable object.', true);
+    else selectObject(hit.object);
   } else if (tapMode === 'place') {
     const n = unit(hit.normal);
     const d = Math.max(0.3, hit.t * 0.5);
@@ -829,6 +948,9 @@ function bindControls() {
   }
   $('pickModel').onclick = () => $('modelFile').click();
   void setupLibrary();
+  setupObjects();
+  // Test hook: the engine, so the browser test can read an object's transform.
+  (window as unknown as { glintApp: unknown }).glintApp = { get engine() { return glint; } };
   $<HTMLInputElement>('modelFile').onchange = (e) => void loadFiles(Array.from((e.target as HTMLInputElement).files ?? []));
 
   // Lights
@@ -1071,6 +1193,7 @@ function commands(): Command[] {
     { group: 'Lens', label: 'Tap to paint a highlight', keys: 'tap paint highlight specular reflection', run: () => setTapMode('paint') },
     { group: 'Lens', label: 'Tap to place a light', keys: 'tap place light softbox', run: () => setTapMode('place') },
     { group: 'Lens', label: 'Tap to orbit (default)', keys: 'tap orbit drag camera', run: () => setTapMode('orbit') },
+    { group: 'Scene', label: 'Tap to select an object', keys: 'select object move pick model', run: () => setTapMode('select') },
     { group: 'Light', label: 'Add a softbox', keys: 'softbox light add key fill area', run: addBoxAtCamera },
     { group: 'Light', label: 'Remove all softboxes', keys: 'softbox light remove clear', run: () => { s.boxes = []; selectedBox = -1; saveSettings(s); renderBoxes(); syncMarks(true); queueLights(); } },
     { group: 'Render', label: 'Overlay: noise heatmap', keys: 'overlay noise heatmap grain', run: () => setOverlay('noise') },

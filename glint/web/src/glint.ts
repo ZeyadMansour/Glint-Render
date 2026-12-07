@@ -251,6 +251,7 @@ export class Glint {
   private lens: { radius: number; focus: number } = { radius: 0, focus: 0 };
   /** A cached handle to the scene for picking (see {@link raycast}). */
   private pick: GlintScene | null = null;
+  private moveChain: Promise<void> = Promise.resolve();
   private job: { opts: RenderOptions; resolve: (r: RenderResult) => void; t0: number } | null = null;
   /** Noise tracking: last snapshot, latest estimate, and whether a check is running. */
   private noise: { snap: NoiseSnapshot | null; value: number | undefined; busy: boolean; gen: number } = { snap: null, value: undefined, busy: false, gen: 0 };
@@ -569,12 +570,56 @@ export class Glint {
    * the unit normal (facing the ray) and the material index, or null on a miss. It tests the
    * scene's static geometry (not softboxes), brute force, so the cost grows with the triangle count.
    */
-  raycast(origin: Vec3, dir: Vec3): { t: number; point: Vec3; normal: Vec3; material: number } | null {
+  raycast(origin: Vec3, dir: Vec3): { t: number; point: Vec3; normal: Vec3; material: number; object: number } | null {
     this.assertLive();
     this.pick ??= this.source.kind === 'scene' ? this.source.handle.cloneHandle() : Glint.builtinHandle('cornell');
     const h = this.pick.raycast(new Float32Array([...origin, ...dir]));
     if (h.length === 0) return null;
-    return { t: h[0], point: [h[1], h[2], h[3]], normal: [h[4], h[5], h[6]], material: h[7] };
+    // `object` is the index into objects(), or -1 when the hit is not an editable object.
+    return { t: h[0], point: [h[1], h[2], h[3]], normal: [h[4], h[5], h[6]], material: h[7], object: h[8] };
+  }
+
+  /** The editable objects of a loaded scene (glTF mesh nodes), in index order. Empty for built-in scenes. */
+  objects(): { name: string; index: number }[] {
+    this.assertLive();
+    if (this.source.kind !== 'scene') return [];
+    return this.source.handle.objectNames().map((name, index) => ({ name, index }));
+  }
+
+  /** The transform of object `index`: 16 column-major numbers. */
+  objectTransform(index: number): number[] {
+    this.assertLive();
+    if (this.source.kind !== 'scene') throw new GlintError('invalid-argument', 'Only objects in a loaded scene have transforms.');
+    try {
+      return Array.from(this.source.handle.objectTransform(index));
+    } catch (e) {
+      throw new GlintError('invalid-argument', `No object ${index} in this scene.`, e);
+    }
+  }
+
+  /**
+   * Moves object `index` to a transform of 16 column-major numbers. Moves run one at a time, in
+   * order, and each restarts accumulation. Other objects and the lights are unchanged.
+   */
+  moveObject(index: number, transform: readonly number[]): Promise<void> {
+    this.assertLive();
+    if (transform.length !== 16 || transform.some((v) => !Number.isFinite(v))) {
+      throw new GlintError('invalid-argument', 'moveObject needs 16 finite numbers.');
+    }
+    const next = this.moveChain.then(async () => {
+      this.assertLive();
+      if (this.source.kind !== 'scene') throw new GlintError('invalid-argument', 'Only objects in a loaded scene can move.');
+      const current = this.source;
+      let handle: GlintScene;
+      try {
+        handle = current.handle.withObjectTransform(index, new Float32Array(transform));
+      } catch (e) {
+        throw new GlintError('invalid-argument', `Could not move object ${index}.`, e);
+      }
+      await this.replaceSource({ kind: 'scene', handle, label: current.label }, true);
+    });
+    this.moveChain = next.catch(() => undefined);
+    return next;
   }
 
   // ---- lights and settings -----------------------------------------------------------------

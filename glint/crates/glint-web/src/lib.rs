@@ -98,8 +98,15 @@ mod web {
 
     impl GlintScene {
         fn instance_of(&self, index: u32) -> Result<&glint_core::Instance, JsError> {
-            let object = self.scene.objects.get(index as usize).ok_or_else(|| JsError::new("no such object"))?;
-            self.scene.instances.get(object.instance as usize).ok_or_else(|| JsError::new("object has no instance"))
+            let object = self
+                .scene
+                .objects
+                .get(index as usize)
+                .ok_or_else(|| JsError::new("no such object"))?;
+            self.scene
+                .instances
+                .get(object.instance as usize)
+                .ok_or_else(|| JsError::new("object has no instance"))
         }
     }
 
@@ -270,24 +277,36 @@ mod web {
         /// A new scene with object `index` moved to a transform given as 16 column-major
         /// numbers. The scene is shared with this handle until you replace it.
         #[wasm_bindgen(js_name = withObjectTransform)]
-        pub fn with_object_transform(&self, index: u32, m: Vec<f32>) -> Result<GlintScene, JsError> {
+        pub fn with_object_transform(
+            &self,
+            index: u32,
+            m: Vec<f32>,
+        ) -> Result<GlintScene, JsError> {
             if m.len() != 16 || m.iter().any(|x| !x.is_finite()) {
                 return Err(JsError::new("an object transform needs 16 finite numbers"));
             }
-            let instance = self.scene.objects.get(index as usize).ok_or_else(|| JsError::new("no such object"))?.instance;
+            let instance = self
+                .scene
+                .objects
+                .get(index as usize)
+                .ok_or_else(|| JsError::new("no such object"))?
+                .instance;
             let mut transform = [[0.0f32; 4]; 4];
             for (c, col) in m.chunks_exact(4).enumerate() {
                 transform[c].copy_from_slice(col);
             }
             let mut scene = (*self.scene).clone();
-            scene.set_instance_transform(instance, transform).map_err(js_err)?;
+            scene
+                .set_instance_transform(instance, transform)
+                .map_err(js_err)?;
             Ok(GlintScene {
                 scene: std::rc::Rc::new(scene),
             })
         }
 
         /// The nearest surface along a ray, for picking. `ray` holds origin xyz and direction xyz.
-        /// Returns `[t, px, py, pz, nx, ny, nz, material]` (the normal faces the ray), or an empty
+        /// Returns `[t, px, py, pz, nx, ny, nz, material, object]` (the normal faces the ray;
+        /// `object` is the index into `objectNames`, or -1), or an empty
         /// array on a miss. Brute force over static triangles, instanced objects and spheres.
         pub fn raycast(&self, ray: Vec<f32>) -> Result<Vec<f32>, JsError> {
             if ray.len() != 6 || ray.iter().any(|x| !x.is_finite()) {
@@ -308,6 +327,10 @@ mod web {
                         h.normal[1],
                         h.normal[2],
                         h.material as f32,
+                        // The object hit (its index in `objectNames`), or -1 for other surfaces.
+                        h.instance
+                            .and_then(|i| self.scene.objects.iter().position(|o| o.instance == i))
+                            .map_or(-1.0, |p| p as f32),
                     ],
                     None => Vec::new(),
                 },

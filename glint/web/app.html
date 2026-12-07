@@ -49,6 +49,9 @@
       .libItem { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 4px; min-height: 0; }
       .libItem img { width: 36px; height: 36px; border-radius: 6px; object-fit: cover; flex: none; background: var(--line); }
       .libItem span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+      .libItem.sel { background: rgba(51, 184, 207, .12); color: var(--cyan); }
+      .objects, .objEdit { display: grid; gap: 8px; }
+      .objects[hidden], .objEdit[hidden] { display: none; }
       .sbhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 500 12px/1 var(--mono); }
       .sbhead button { min-height: 0; padding: 4px 8px; }
       .box-row { display: grid; gap: 6px; padding: 8px; border: 1px solid #343b4a; border-radius: 6px; cursor: pointer; }
@@ -194,6 +197,17 @@
           <input id="libQuery" type="search" placeholder="Search free models (Poly Haven, CC0)" aria-label="Search free models" autocomplete="off" />
           <div id="libList" class="libList" role="list" aria-label="Library models"></div>
           <span class="muted" id="libStatus">Loading the library…</span>
+        </div>
+        <div class="objects" id="objectsBox" hidden>
+          <div class="sbhead"><span>Objects</span><span class="muted">tap one, or use Select object</span></div>
+          <div id="objectList" class="libList" role="listbox" aria-label="Scene objects"></div>
+          <div class="objEdit" id="objectEdit" hidden>
+            <span class="muted" id="objName"></span>
+            <label><span>X <output id="objXOut">0.00</output></span><input id="objX" type="range" min="-2" max="2" step="0.01" value="0" /></label>
+            <label><span>Y <output id="objYOut">0.00</output></span><input id="objY" type="range" min="-2" max="2" step="0.01" value="0" /></label>
+            <label><span>Z <output id="objZOut">0.00</output></span><input id="objZ" type="range" min="-2" max="2" step="0.01" value="0" /></label>
+            <button id="objReset" type="button">Reset position</button>
+          </div>
         </div>
       </section>
       <section>
