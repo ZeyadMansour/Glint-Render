@@ -11,6 +11,7 @@ export default defineConfig({
         'adapters-test': fileURLToPath(new URL('adapters-test.html', import.meta.url)),
         gallery: fileURLToPath(new URL('gallery.html', import.meta.url)),
         'api-test': fileURLToPath(new URL('api-test.html', import.meta.url)),
+        'library-test': fileURLToPath(new URL('library-test.html', import.meta.url)),
         app: fileURLToPath(new URL('app.html', import.meta.url)),
       },
     },
