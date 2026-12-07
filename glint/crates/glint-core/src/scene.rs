@@ -170,6 +170,17 @@ pub struct Scene {
     pub prototypes: Vec<Vec<Triangle>>,
     /// Placed copies of prototypes. Instanced geometry cannot emit light.
     pub instances: Vec<Instance>,
+    /// Editable objects (loaded glTF mesh nodes), each an instance of its own prototype.
+    pub objects: Vec<SceneObject>,
+}
+
+/// A named, editable object: one instance of a prototype, found by its index in `Scene::instances`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneObject {
+    /// The node's name in the source file, or a generated one.
+    pub name: String,
+    /// Index into `Scene::instances`.
+    pub instance: u32,
 }
 
 /// A placed copy of a prototype mesh (see [`Scene::add_instance`]).
@@ -299,6 +310,7 @@ impl Scene {
             lens: Lens::default(),
             prototypes: Vec::new(),
             instances: Vec::new(),
+            objects: Vec::new(),
         }
     }
 

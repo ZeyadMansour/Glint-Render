@@ -11,7 +11,7 @@
 
 use std::{collections::HashMap, path::Path};
 
-use glint_core::{Camera, Scene, Triangle, math::*, settings::TEXTURE_SIZE_PX};
+use glint_core::{Camera, Scene, SceneObject, Triangle, math::*, settings::TEXTURE_SIZE_PX};
 
 /// glTF import failure.
 #[derive(Debug, thiserror::Error)]
@@ -41,18 +41,6 @@ pub struct GltfScene {
     pub bounds_min: Vec3,
     /// Maximum corner of the world-space bounds.
     pub bounds_max: Vec3,
-    /// Mesh nodes kept as editable objects: each is an instance of its own prototype, so its
-    /// transform can change after loading (see `Scene::set_instance_transform`).
-    pub objects: Vec<Object>,
-}
-
-/// One editable mesh node of a loaded glTF.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Object {
-    /// The node's name in the file, or `node<index>` when it has none.
-    pub name: String,
-    /// Index into `scene.instances`.
-    pub instance: u32,
 }
 
 /// Column-major 4×4 transform applied to points.
@@ -241,7 +229,6 @@ fn build(
             .flat_map(|s| s.nodes().collect::<Vec<_>>())
             .collect(),
     };
-    let mut objects: Vec<Object> = Vec::new();
     let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> =
         roots.into_iter().map(|n| (n, identity())).collect();
     while let Some((node, parent)) = stack.pop() {
@@ -386,7 +373,7 @@ fn build(
             match scene.add_prototype(std::mem::take(&mut node_tris)) {
                 Ok(proto) => {
                     let instance = scene.add_instance(proto, world);
-                    objects.push(Object { name, instance });
+                    scene.objects.push(SceneObject { name, instance });
                 }
                 Err(_) => unreachable!("instanced nodes have no emitters"),
             }
@@ -402,7 +389,6 @@ fn build(
         scene,
         bounds_min: lo,
         bounds_max: hi,
-        objects,
     })
 }
 

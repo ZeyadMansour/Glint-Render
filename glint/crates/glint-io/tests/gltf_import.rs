@@ -286,3 +286,22 @@ fn diagnose_sponza_traversal_work() {
         tri_tests as f64 / r
     );
 }
+
+/// Loaded mesh nodes are named, editable objects, and moving one changes its transform only.
+#[test]
+fn loaded_objects_are_named_and_movable() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/public/models/blocks.gltf");
+    let g = glint_io::gltf::load(&p).unwrap();
+    assert!(!g.scene.objects.is_empty(), "blocks.gltf has mesh nodes");
+    let mut scene = g.scene.clone();
+    let object = scene.objects[0].clone();
+    let before = scene.instances[object.instance as usize].transform;
+    let mut moved = before;
+    moved[3][0] += 10.0;
+    scene
+        .set_instance_transform(object.instance, moved)
+        .unwrap();
+    assert_eq!(scene.instances[object.instance as usize].transform, moved);
+    assert_eq!(scene.objects[0], object, "the object keeps its identity");
+    assert!(scene.set_instance_transform(u32::MAX, moved).is_err());
+}
