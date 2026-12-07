@@ -70,6 +70,11 @@
       .top > * { pointer-events: auto; }
       .top-actions { display: flex; gap: 8px; }
 
+      /* Undo and redo, floating just under the header */
+      .history { position: fixed; z-index: 5; top: calc(64px + var(--safe-t)); left: 50%; transform: translateX(-50%); display: flex; gap: 6px; }
+      .history button { min-height: 36px; padding: 6px 12px; }
+      .history button:disabled { opacity: .45; cursor: default; }
+
       /* Floating panels */
       .panel { position: fixed; z-index: 4; top: calc(64px + var(--safe-t)); width: 296px; max-height: calc(100vh - 64px - 132px - var(--safe-t) - var(--safe-b));
         overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 18px; align-content: start; padding: 16px;
@@ -183,6 +188,11 @@
         <button id="palette" type="button" aria-label="Open command palette"><span class="hide-narrow">Commands </span><kbd>⌘K</kbd></button>
       </div>
     </header>
+
+    <div class="history" role="group" aria-label="Undo and redo object moves">
+      <button id="undoBtn" type="button" disabled title="Undo last object move (Ctrl+Z)">Undo</button>
+      <button id="redoBtn" type="button" disabled title="Redo object move (Ctrl+Shift+Z)">Redo</button>
+    </div>
 
     <div id="banner" role="alert" hidden></div>
     <div id="ios" hidden>To install on iPhone: tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>

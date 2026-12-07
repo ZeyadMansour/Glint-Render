@@ -72,6 +72,40 @@ try {
   await page.keyboard.press('Control+Shift+z');
   await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - (b + 0.5)) < 1e-3, base, { timeout: 1200000 });
   check('redo brings the move back', true);
+  // The floating buttons under the header do the same, and disable when there is no history.
+  check('the floating undo and redo buttons show', (await page.isVisible('#undoBtn')) && (await page.isVisible('#redoBtn')));
+  check('undo is enabled after a move', await page.isEnabled('#undoBtn'));
+  await page.click('#undoBtn');
+  await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - b) < 1e-3, base, { timeout: 1200000 });
+  check('the undo button puts the move back', await page.isDisabled('#undoBtn'));
+  await page.click('#redoBtn');
+  await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - (b + 0.5)) < 1e-3, base, { timeout: 1200000 });
+  check('the redo button brings the move back', await page.isDisabled('#redoBtn'));
+  // Dragging the object on the canvas moves it in the screen plane and leaves the camera alone.
+  await page.click('[data-tap="select"]');
+  const aim = await page.evaluate(() => {
+    const r = document.getElementById('view').getBoundingClientRect();
+    for (let j = 1; j < 20; j++) for (let i = 1; i < 20; i++) {
+      const x = r.left + (r.width * i) / 20, y = r.top + (r.height * j) / 20;
+      if (window.glintApp.pick(x, y) === 0) return { x, y };
+    }
+    return null;
+  });
+  if (!aim) throw new Error('no point on the canvas hits the object');
+  const eyeBefore = await page.evaluate(() => window.glintApp.engine.camera.get().eye.join(','));
+  const x0 = await page.evaluate(() => window.glintApp.engine.objectTransform(0)[12]);
+  await page.mouse.move(aim.x, aim.y);
+  await page.mouse.down();
+  for (let k = 1; k <= 8; k++) await page.mouse.move(aim.x + k * 6, aim.y, { steps: 1 });
+  await page.mouse.up();
+  await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - b) > 1e-3, x0, { timeout: 1200000 });
+  const x1 = await page.evaluate(() => window.glintApp.engine.objectTransform(0)[12]);
+  const eyeAfter = await page.evaluate(() => window.glintApp.engine.camera.get().eye.join(','));
+  check('dragging an object on the canvas moves it', x1 !== x0, `x ${x0.toFixed(3)} to ${x1.toFixed(3)}`);
+  check('the camera stays put while an object is dragged', eyeBefore === eyeAfter);
+  await page.click('#undoBtn');
+  await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - b) < 1e-3, x0, { timeout: 1200000 });
+  check('undo puts the dragged object back', true);
   const info = await page.evaluate(() => {
     const b = document.getElementById('objReset');
     const r = b.getBoundingClientRect();

@@ -273,6 +273,7 @@ function resetObjects() {
   redoMoves.length = 0;
   selectedObject = -1;
   renderObjects();
+  updateHistory();
 }
 
 function renderObjects() {
@@ -329,7 +330,14 @@ function applyObjectMove(index: number, t: number[]): Promise<void> {
   objectCurrent.set(index, t);
   objectOffset.set(index, [t[12] - base[12], t[13] - base[13], t[14] - base[14]]);
   if (selectedObject === index) renderObjects();
+  updateHistory();
   return glint.moveObject(index, t).catch(fail);
+}
+
+/** Keeps the floating Undo and Redo buttons in step with the move history. */
+function updateHistory() {
+  $<HTMLButtonElement>('undoBtn').disabled = undoMoves.length === 0;
+  $<HTMLButtonElement>('redoBtn').disabled = redoMoves.length === 0;
 }
 
 /** Moves the selected object to its loaded place plus the slider offsets; other objects stay put. */
@@ -365,6 +373,87 @@ function redoMove() {
   say('Redid the move.');
 }
 
+/** An object being dragged: it moves in the plane through the grab point, facing the camera. */
+type ObjectDrag = { index: number; pointer: number; eye: V3; normal: V3; grab: V3; base: number[]; frame: number; current?: number[] };
+let objectDrag: ObjectDrag | null = null;
+
+/**
+ * In select mode, dragging an object moves it (and leaves the camera alone); the move is one
+ * undo step, recorded when the drag ends. Capture-phase listeners run before the camera's own,
+ * so a grab on an object stops the orbit.
+ */
+function setupObjectDrag(canvas: HTMLCanvasElement) {
+  const dragTo = (e: PointerEvent) => {
+    const d = objectDrag;
+    if (!d || e.pointerId !== d.pointer) return;
+    const b = basis();
+    if (!b) return;
+    const p = imagePoint(e.clientX, e.clientY);
+    const dir = rayThroughImage(p.x, p.y, b);
+    const denom = dot3(dir, d.normal);
+    if (Math.abs(denom) < 1e-6) return;
+    const t = dot3(sub3(d.grab, d.eye), d.normal) / denom;
+    if (!(t > 0)) return;
+    const hitAt = add3(d.eye, mul3(dir, t));
+    const delta = sub3(hitAt, d.grab);
+    const next = [...d.base];
+    next[12] += delta[0];
+    next[13] += delta[1];
+    next[14] += delta[2];
+    d.current = next;
+    if (d.frame) return;
+    d.frame = requestAnimationFrame(() => {
+      d.frame = 0;
+      if (objectDrag === d && d.current) void applyObjectMove(d.index, d.current);
+    });
+  };
+  const endDrag = (e: PointerEvent) => {
+    const d = objectDrag;
+    if (!d || e.pointerId !== d.pointer) return;
+    objectDrag = null;
+    if (d.frame) cancelAnimationFrame(d.frame);
+    const after = d.current;
+    if (after && after.some((v, i) => v !== d.base[i])) {
+      applyObjectMove(d.index, after);
+      undoMoves.push({ object: d.index, before: [...d.base], after });
+      redoMoves.length = 0;
+      updateHistory();
+      say('Moved the object. Ctrl+Z undoes it.');
+    }
+    canvas.releasePointerCapture?.(e.pointerId);
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    if (tapMode !== 'select' || !glint || !e.isPrimary || e.button !== 0) return;
+    const b = basis();
+    if (!b) return;
+    const p = imagePoint(e.clientX, e.clientY);
+    if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return;
+    const hit = glint.raycast(b.eye, rayThroughImage(p.x, p.y, b));
+    if (!hit || hit.object < 0) return;
+    e.stopImmediatePropagation();
+    selectObject(hit.object);
+    const base = objectCurrent.get(hit.object) ?? objectBase.get(hit.object);
+    if (!base) return;
+    canvas.setPointerCapture(e.pointerId);
+    objectDrag = { index: hit.object, pointer: e.pointerId, eye: b.eye, normal: b.f, grab: hit.point, base: [...base], frame: 0 };
+  }, { capture: true });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!objectDrag) return;
+    e.stopImmediatePropagation();
+    dragTo(e);
+  }, { capture: true });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!objectDrag) return;
+    e.stopImmediatePropagation();
+    endDrag(e);
+  }, { capture: true });
+  canvas.addEventListener('pointercancel', (e) => {
+    if (!objectDrag) return;
+    e.stopImmediatePropagation();
+    endDrag(e);
+  }, { capture: true });
+}
+
 /** Typing fields keep their own undo; sliders and the page itself use the move history. */
 function isTextField(t: EventTarget | null): boolean {
   return t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox' && t.type !== 'button');
@@ -385,6 +474,8 @@ function setupObjects() {
       moveSelected();
     };
   });
+  $<HTMLButtonElement>('undoBtn').onclick = () => undoMove();
+  $<HTMLButtonElement>('redoBtn').onclick = () => redoMove();
   $('objReset').onclick = () => {
     if (selectedObject < 0) return;
     objectOffset.delete(selectedObject);
@@ -644,7 +735,7 @@ const TAP_MODES: { id: TapMode; label: string; hint: string }[] = [
   { id: 'focus', label: 'Tap to focus', hint: 'Tap a surface to focus on it.' },
   { id: 'paint', label: 'Paint highlight', hint: 'Tap a glossy surface: a softbox is placed so its highlight lands there.' },
   { id: 'place', label: 'Place light', hint: 'Tap a surface to put a softbox just in front of it.' },
-  { id: 'select', label: 'Select object', hint: 'Tap an object to select it, then move it with the sliders.' },
+  { id: 'select', label: 'Select object', hint: 'Tap an object to select it. Drag it to move it, or use the sliders.' },
 ];
 let tapMode: TapMode = 'orbit';
 let selectedBox = -1;
@@ -994,7 +1085,17 @@ function bindControls() {
   void setupLibrary();
   setupObjects();
   // Test hook: the engine, so the browser test can read an object's transform.
-  (window as unknown as { glintApp: unknown }).glintApp = { get engine() { return glint; } };
+  (window as unknown as { glintApp: unknown }).glintApp = {
+    get engine() { return glint; },
+    /** The object under a client point, or -1: lets the browser test aim a drag. */
+    pick(clientX: number, clientY: number): number {
+      const b = basis();
+      if (!b || !glint) return -1;
+      const p = imagePoint(clientX, clientY);
+      if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return -1;
+      return glint.raycast(b.eye, rayThroughImage(p.x, p.y, b))?.object ?? -1;
+    },
+  };
   $<HTMLInputElement>('modelFile').onchange = (e) => void loadFiles(Array.from((e.target as HTMLInputElement).files ?? []));
 
   // Lights
@@ -1143,6 +1244,7 @@ function bindControls() {
       fail(err);
     }
   });
+  setupObjectDrag(canvas);
   $('addBox').onclick = addBoxAtCamera;
 
   // Overlay
