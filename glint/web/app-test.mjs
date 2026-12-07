@@ -148,15 +148,18 @@ try {
   await page.evaluate(() => document.querySelector('[data-tap="orbit"]').click());
   check(await page.evaluate(() => document.querySelectorAll('#boxes .box-row').length === 1 && document.querySelectorAll('.mark-box').length === 1), 'the softbox is listed and marked on the image');
 
-  // Drag the softbox marker: the light moves, and its centre is saved on release.
-  const boxBefore = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).boxes[0].center);
-  const mk = await page.locator('.mark-box').first().boundingBox();
+  // Drag a softbox marker: the light moves, and its centre is saved on release. A painted light can
+  // sit outside the frame, so use one added at the camera, which is always in view.
+  await page.evaluate(() => document.getElementById('addBox').click());
+  await page.waitForFunction(() => document.querySelectorAll('.mark-box[data-index="1"]').length === 1, null, { timeout: 60000 });
+  const boxBefore = await page.evaluate(() => JSON.parse(localStorage.getItem('glint-render')).boxes[1].center);
+  const mk = await page.locator('.mark-box[data-index="1"]').boundingBox();
   await page.mouse.move(mk.x + mk.width / 2, mk.y + mk.height / 2);
   await page.mouse.down();
   await page.mouse.move(mk.x + mk.width / 2 + 40, mk.y + mk.height / 2 + 10, { steps: 4 });
   await page.mouse.up();
   // The release saves the new position; allow for the renderer being busy with the last rebuild.
-  const moved = await page.waitForFunction((b) => JSON.parse(localStorage.getItem('glint-render')).boxes[0].center.some((v, i) => Math.abs(v - b[i]) > 1e-3), boxBefore, { timeout: 60000 }).then(() => true, () => false);
+  const moved = await page.waitForFunction((b) => JSON.parse(localStorage.getItem('glint-render')).boxes[1].center.some((v, i) => Math.abs(v - b[i]) > 1e-3), boxBefore, { timeout: 60000 }).then(() => true, () => false);
   if (!moved) console.log('  under the marker:', await page.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return e ? `${e.tagName}#${e.id}.${e.className}` : 'none'; }, [mk.x + mk.width / 2, mk.y + mk.height / 2]));
   check(moved, 'dragging the softbox marker moves the light');
 
@@ -167,8 +170,8 @@ try {
   await page.evaluate(() => { const o = document.getElementById('overlay'); o.value = 'off'; o.dispatchEvent(new Event('change')); });
 
   // Remove the softbox again.
-  await page.evaluate(() => document.querySelector('#boxes .box-row button').click());
-  check(await page.evaluate(() => document.querySelectorAll('#boxes .box-row').length === 0), 'a softbox can be removed');
+  await page.evaluate(() => document.querySelectorAll('#boxes .box-row button')[1].click());
+  check(await page.evaluate(() => document.querySelectorAll('#boxes .box-row').length === 1), 'a softbox can be removed');
 
   // Exports download files.
   for (const [id, name] of [['png', 'glint-render.png'], ['exr', 'glint-render.exr']]) {
