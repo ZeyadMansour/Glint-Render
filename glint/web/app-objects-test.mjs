@@ -64,6 +64,14 @@ try {
   await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - (b + 0.5)) < 1e-3, base, { timeout: 1200000 });
   check('moving the X slider moves the object', true, `x ${base.toFixed(3)} to ${(base + 0.5).toFixed(3)}`);
 
+  // Ctrl+Z puts the move back; Ctrl+Shift+Z brings it again.
+  await page.locator('body').click({ position: { x: 5, y: 5 }, force: true });
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - b) < 1e-3, base, { timeout: 1200000 });
+  check('undo puts the move back', true);
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForFunction((b) => Math.abs(window.glintApp.engine.objectTransform(0)[12] - (b + 0.5)) < 1e-3, base, { timeout: 1200000 });
+  check('redo brings the move back', true);
   const info = await page.evaluate(() => {
     const b = document.getElementById('objReset');
     const r = b.getBoundingClientRect();

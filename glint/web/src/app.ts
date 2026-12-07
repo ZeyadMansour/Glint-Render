@@ -268,6 +268,9 @@ const objectOffset = new Map<number, [number, number, number]>();
 function resetObjects() {
   objectBase.clear();
   objectOffset.clear();
+  objectCurrent.clear();
+  undoMoves.length = 0;
+  redoMoves.length = 0;
   selectedObject = -1;
   renderObjects();
 }
@@ -313,6 +316,22 @@ function selectObject(index: number) {
   say('Move it with the sliders, or reset its position.');
 }
 
+/** Each object's transform as last applied, so undo knows where a move started. */
+const objectCurrent = new Map<number, number[]>();
+type MoveEntry = { object: number; before: number[]; after: number[] };
+const undoMoves: MoveEntry[] = [];
+const redoMoves: MoveEntry[] = [];
+
+/** Puts object `index` at transform `t` and keeps its sliders in step. */
+function applyObjectMove(index: number, t: number[]): Promise<void> {
+  const base = objectBase.get(index);
+  if (!glint || !base) return Promise.resolve();
+  objectCurrent.set(index, t);
+  objectOffset.set(index, [t[12] - base[12], t[13] - base[13], t[14] - base[14]]);
+  if (selectedObject === index) renderObjects();
+  return glint.moveObject(index, t).catch(fail);
+}
+
 /** Moves the selected object to its loaded place plus the slider offsets; other objects stay put. */
 function moveSelected() {
   if (!glint || selectedObject < 0) return;
@@ -323,7 +342,32 @@ function moveSelected() {
   t[12] += x;
   t[13] += y;
   t[14] += z;
-  glint.moveObject(selectedObject, t).catch(fail);
+  const before = objectCurrent.get(selectedObject) ?? base;
+  if (before.every((v, i) => v === t[i])) return;
+  undoMoves.push({ object: selectedObject, before: [...before], after: t });
+  redoMoves.length = 0;
+  void applyObjectMove(selectedObject, t);
+}
+
+function undoMove() {
+  const e = undoMoves.pop();
+  if (!e) return say('Nothing to undo.');
+  redoMoves.push(e);
+  void applyObjectMove(e.object, e.before);
+  say('Undid the last move.');
+}
+
+function redoMove() {
+  const e = redoMoves.pop();
+  if (!e) return say('Nothing to redo.');
+  undoMoves.push(e);
+  void applyObjectMove(e.object, e.after);
+  say('Redid the move.');
+}
+
+/** Typing fields keep their own undo; sliders and the page itself use the move history. */
+function isTextField(t: EventTarget | null): boolean {
+  return t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox' && t.type !== 'button');
 }
 
 function setupObjects() {
@@ -1194,6 +1238,8 @@ function commands(): Command[] {
     { group: 'Lens', label: 'Tap to place a light', keys: 'tap place light softbox', run: () => setTapMode('place') },
     { group: 'Lens', label: 'Tap to orbit (default)', keys: 'tap orbit drag camera', run: () => setTapMode('orbit') },
     { group: 'Scene', label: 'Tap to select an object', keys: 'select object move pick model', run: () => setTapMode('select') },
+    { group: 'Scene', label: 'Undo last object move', keys: 'undo move object revert ctrl z', run: undoMove },
+    { group: 'Scene', label: 'Redo object move', keys: 'redo move object ctrl y', run: redoMove },
     { group: 'Light', label: 'Add a softbox', keys: 'softbox light add key fill area', run: addBoxAtCamera },
     { group: 'Light', label: 'Remove all softboxes', keys: 'softbox light remove clear', run: () => { s.boxes = []; selectedBox = -1; saveSettings(s); renderBoxes(); syncMarks(true); queueLights(); } },
     { group: 'Render', label: 'Overlay: noise heatmap', keys: 'overlay noise heatmap grain', run: () => setOverlay('noise') },
@@ -1283,6 +1329,12 @@ function setupPalette() {
       if (root.hidden) open(); else close();
     } else if (e.key === 'Escape' && !root.hidden) {
       close();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !isTextField(e.target)) {
+      e.preventDefault();
+      if (e.shiftKey) redoMove(); else undoMove();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y' && !isTextField(e.target)) {
+      e.preventDefault();
+      redoMove();
     }
   });
   const kbd = document.querySelector('#palette kbd');
